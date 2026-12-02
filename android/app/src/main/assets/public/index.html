@@ -390,7 +390,7 @@ table.simple td.num,table.simple th.num{text-align:right;font-family:'IBM Plex M
 // dan layar masih kosong, tampilkan pesan error + tombol muat ulang
 // (bukan layar putih), supaya penyebabnya bisa difoto & dilaporkan.
 (function(){
-  window.LW_VERSI = '1.9.33'; window.LW_TGL_BUILD = '28 Nov 2026';
+  window.LW_VERSI = '1.9.34'; window.LW_TGL_BUILD = '3 Des 2026';
   var errs = [];
   function tampil(){
     var app = document.getElementById('app');
@@ -1127,6 +1127,21 @@ function lwPenyimpananInfo(){
   try{ for(let i=0;i<localStorage.length;i++){ const k = localStorage.key(i); n += k.length + (localStorage.getItem(k)||'').length; } }catch(e){}
   return { terpakai:n, persen: Math.min(100, Math.round(n/LW_KUOTA_PENYIMPANAN*100)) };
 }
+// v1.9.34: rincian pemakaian memori per jenis data (dilaporkan ke Web Admin).
+function lwMemoriRinci(){
+  const g = { order:0, konsumen:0, kas:0, cabang:0, lain:0 };
+  try{
+    for(let i=0;i<localStorage.length;i++){
+      const k = localStorage.key(i), len = k.length + (localStorage.getItem(k)||'').length;
+      if(k.indexOf('lw-order')===0) g.order += len;
+      else if(k.indexOf('lw-konsumen')===0) g.konsumen += len;
+      else if(k.indexOf('lw-kas-manual')===0) g.kas += len;
+      else if(k==='lw-cabang') g.cabang += len;
+      else g.lain += len;
+    }
+  }catch(e){}
+  return g;
+}
 function lwSave(key, val){
   const json = JSON.stringify(val);
   try{
@@ -1140,7 +1155,7 @@ function lwSave(key, val){
     // diberi tahu data ini belum tersimpan permanen (localStorage penuh)
     // supaya tidak tertipu order-nya "aman" padahal belum.
     console.error('localStorage penuh, gagal menyimpan', key, e);
-    if(typeof lwToast === 'function') lwToast('Penyimpanan HP penuh - data ini belum tersimpan permanen! Hubungi admin utk kosongkan cache.');
+    if(typeof lwToast === 'function') lwToast('Memori aplikasi penuh - data ini belum tersimpan permanen! Buka Edit Data > Bersihkan memori, atau hubungi admin.');
   }
   LW.api.enqueue(key);
 }
@@ -1554,7 +1569,7 @@ function lwSaveLocalOnly(key, val){
   try{ localStorage.setItem(key, json); return true; }
   catch(e){
     console.error('localStorage penuh, gagal menyimpan', key, e);
-    if(typeof lwToast === 'function') lwToast('Penyimpanan HP penuh - data ini belum tersimpan permanen! Hubungi admin utk kosongkan cache.');
+    if(typeof lwToast === 'function') lwToast('Memori aplikasi penuh - data ini belum tersimpan permanen! Buka Edit Data > Bersihkan memori, atau hubungi admin.');
     return false;
   }
 }
@@ -1923,7 +1938,7 @@ async function lwSyncFromServer(manual){
       const cfg = JSON.parse(dataCfg.value);
       LW.state.sinkronCfg = {
         intervalDetik: Math.min(60, Math.max(10, Number(cfg.intervalDetik) || 60)),
-        riwayatHari: Math.max(1, Number(cfg.riwayatHari) || 30)
+        riwayatHari: Math.max(1, Number(cfg.riwayatHari) || 1)
       };
       lwSave(K.sinkronCfg, LW.state.sinkronCfg);
     }
@@ -2091,9 +2106,10 @@ async function lwSyncFromServer(manual){
           let local = LW.state.cabang.find(x=>x.id===inc.id);
           if(local){
             local.nama = inc.nama; local.alamat = inc.alamat; local.hp = inc.hp; local.kode = inc.kode; local.catatan = inc.catatan||'';
+            lwCabangRingan(local);
             // qrisImage lokal sengaja TIDAK disentuh sama sekali di sini.
           } else {
-            const baru = Object.assign({}, inc); delete baru.qrisImage; baru.qrisImage = null;
+            const baru = Object.assign({}, inc); delete baru.qrisImage; baru.qrisImage = null; lwCabangRingan(baru);
             LW.state.cabang.push(baru);
           }
           n++;
@@ -2247,6 +2263,7 @@ async function lw2wayPull(part){
       const arr = LW.state[part];
       const snap = LW._lastSnapshot[part] || (LW._lastSnapshot[part] = {});
       const perluKirimUlang = [];
+      let arsipKotor = false;
       keys.forEach(fullKey=>{
         let parsed;
         try{ parsed = JSON.parse(data.items[fullKey]); }catch(e){ return; }
@@ -2254,6 +2271,8 @@ async function lw2wayPull(part){
         if(part==='orders') lwRapikanOrder(parsed);
         const id = parsed.id;
         const local = arr.find(x=>x && x.id===id);
+        // v1.9.34: nota yang sudah boleh dibuang tidak ditarik lagi ke HP (kas tunainya tetap diarsipkan).
+        if(part==='orders' && !local && lwOrderBolehDibuang(parsed, false)){ lwArsipkanOrder(parsed); arsipKotor = true; return; }
         const remoteTs = parsed.updatedAt || parsed.createdAt || 0;
         if(local && part==='orders'){
           // GABUNG PERUBAHAN (27 Okt 2026): 2 HP bisa mengubah order yg sama
@@ -2281,6 +2300,7 @@ async function lw2wayPull(part){
         const finalItem = arr.find(x=>x && x.id===id);
         if(finalItem) snap[id] = JSON.stringify(finalItem);
       });
+      if(arsipKotor) lwSaveLocalOnly(K.kasArsip, LW.state.kasArsip);
       // Hasil gabungan yg berbeda dari versi server dikirim balik supaya
       // server & HP lain ikut punya versi lengkapnya.
       if(perluKirimUlang.length) changed = true;
@@ -2375,25 +2395,96 @@ function lwKasArsipEntri(o){
   lwRefundEntries(o).forEach(r=>{ if(r.metode==='tunai') e.push([r.kasir||'', lwTglLokalIso(r.waktu), Number(r.jumlah)||0]); });
   return e;
 }
-function lwPruneRiwayatLokal(){
-  const hari = (LW.state.sinkronCfg && LW.state.sinkronCfg.riwayatHari) || 30;
-  const batas = Date.now() - hari * 86400000;
-  const sebelum = LW.state.orders.length;
-  const dibuang = LW.state.orders.filter(o => o.diambilPelanggan && (o.diambilAt || o.updatedAt || o.createdAt || 0) < batas);
-  if(!dibuang.length) return;
-  // v1.9.13: simpan dulu catatan kas tunainya ke arsip (Kas Awal tetap benar).
+// v1.9.34: nota yang boleh dibuang dari HP (server TIDAK dihapus).
+//  - Drop Off: sudah diambil pelanggan DAN lebih tua dari riwayatHari (bawaan 1 hari).
+//  - Self Service: sudah selesai + lunas dan tanggalnya sebelum hari ini.
+//  - Satuan: lunas dan tanggalnya sebelum hari ini.
+// paksa=true (tombol Bersihkan): tanpa menunggu hari/tanggal berganti.
+function lwOrderBolehDibuang(o, paksa){
+  if(!o || !o.id) return false;
+  const hari = (LW.state.sinkronCfg && LW.state.sinkronCfg.riwayatHari) || 1;
+  const batas = paksa ? Date.now() + 1 : Date.now() - hari * 86400000;
+  const hariIni = paksa ? '9999-12-31' : LW.todayISO();
+  const ts = o.diambilAt || o.updatedAt || o.createdAt || 0;
+  if(o.kategori==='selfService') return !!o.selesaiSS && !!o.lunas && !!o.tanggal && o.tanggal < hariIni;
+  if(o.kategori==='satuan') return !!o.lunas && !!o.tanggal && o.tanggal < hariIni;
+  return !!o.diambilPelanggan && ts < batas;
+}
+// Simpan catatan kas tunai 1 order ke arsip (Kas Awal tetap benar sesudah order dibuang). true = aman.
+function lwArsipkanOrder(o){
+  const e = lwKasArsipEntri(o);
+  if(!e.length || !o.id) return true;
+  const arsip = LW.state.kasArsip || (LW.state.kasArsip = {});
+  arsip[o.id] = { c:o.cabangId||'', d:o.demo?1:0, e };
+  return true;
+}
+function lwPruneRiwayatLokal(paksa){
+  lwBuangLogTerkirim();
+  const dibuang = LW.state.orders.filter(o => lwOrderBolehDibuang(o, paksa));
+  if(!dibuang.length) return 0;
+  // Simpan dulu catatan kas tunainya ke arsip (Kas Awal tetap benar).
   // Kalau arsip GAGAL disimpan, order TIDAK dibuang (lebih baik HP agak penuh
   // daripada Kas Awal salah).
   const arsip = LW.state.kasArsip || (LW.state.kasArsip = {});
   let tambah = 0;
   dibuang.forEach(o=>{ const e = lwKasArsipEntri(o); if(e.length && o.id){ arsip[o.id] = { c:o.cabangId||'', d:o.demo?1:0, e }; tambah++; } });
-  if(tambah && !lwSaveLocalOnly(K.kasArsip, arsip)) return;
+  if(tambah && !lwSaveLocalOnly(K.kasArsip, arsip)) return 0;
   const idBuang = new Set(dibuang.map(o=>o.id));
   LW.state.orders = LW.state.orders.filter(o => !idBuang.has(o.id));
-  if(LW.state.orders.length !== sebelum){
-    lwSaveLocalOnly(K.orders, LW.state.orders);
-  }
+  lwSaveLocalOnly(K.orders, LW.state.orders);
+  return dibuang.length;
 }
+// Log persetujuan (PIN Koreksi) hanya dibaca dari server; salinan di HP yang SUDAH terkirim dibuang.
+function lwBuangLogTerkirim(){
+  try{
+    const q = new Set(LW.api.getQueue());
+    const hapus = [];
+    for(let i=0;i<localStorage.length;i++){ const k = localStorage.key(i); if(k && k.indexOf('lw-approval-log-')===0 && !q.has(k)) hapus.push(k); }
+    hapus.forEach(k=>localStorage.removeItem(k));
+    return hapus.length;
+  }catch(e){ return 0; }
+}
+function lwHitungBisaDibuang(){
+  let n = 0, ukuran = 0, log = 0;
+  LW.state.orders.forEach(o=>{ if(lwOrderBolehDibuang(o, true)){ n++; try{ ukuran += JSON.stringify(o).length; }catch(e){} } });
+  try{
+    const q = new Set(LW.api.getQueue());
+    for(let i=0;i<localStorage.length;i++){ const k = localStorage.key(i); if(k && k.indexOf('lw-approval-log-')===0 && !q.has(k)){ log++; ukuran += k.length + (localStorage.getItem(k)||'').length; } }
+  }catch(e){}
+  return { n, log, ukuran };
+}
+// Tombol "Bersihkan sekarang": hanya jalan bila HP online dan semua data sudah terkirim.
+async function lwBersihkanMemoriBuka(){
+  if(!navigator.onLine){ lwToast('HP harus online dulu supaya data terkirim ke server.', 3200); return; }
+  lwToast('Mengirim data ke server...');
+  try{ await LW.api.flush(); }catch(e){}
+  const q = LW.api.getQueue();
+  if(q.length){ lwToast('Masih ada '+q.length+' data belum terkirim. Coba lagi beberapa saat.', 3500); return; }
+  const h = lwHitungBisaDibuang(), p = lwPenyimpananInfo();
+  if(!h.n && !h.log){ lwToast('Tidak ada yang bisa dibersihkan. Memori dipakai data yang belum selesai.', 3500); return; }
+  const sesudah = Math.max(0, Math.round((p.terpakai - h.ukuran) / LW_KUOTA_PENYIMPANAN * 100));
+  lwMintaKonfirmasi({ judul:'Bersihkan memori?', besar:h.n+' nota', rinci:['Memori turun dari '+p.persen+'% ke sekitar '+sesudah+'%', 'Yang dibuang hanya nota yang sudah selesai/diambil dan sudah terkirim.', 'Data tetap ada di server. Nota yang dibuang tidak bisa dicetak ulang dari HP ini.'], ok:'BERSIHKAN', aksi:()=>lwBersihkanMemoriJalan() });
+}
+function lwBersihkanMemoriJalan(diam){
+  if(LW.api.getQueue().length){ if(!diam) lwToast('Masih ada data belum terkirim. Dibatalkan.', 3200); return 0; }
+  const sebelum = lwPenyimpananInfo().persen;
+  const n = lwPruneRiwayatLokal(true);
+  const sesudah = lwPenyimpananInfo().persen;
+  try{ lwLaporPerangkat(true); }catch(e){}
+  if(!diam){ render(); lwToast('Selesai. '+n+' nota dibuang, memori '+sebelum+'% → '+sesudah+'%.', 4000); }
+  return n;
+}
+// v1.9.34: salinan cabang di HP tidak boleh membawa gambar besar (mis. foto QRIS dari Web Admin, ~370 rb karakter).
+// QRIS dipindai dari cetakan di meja kasir, jadi gambar tidak disimpan di HP.
+function lwCabangRingan(c){
+  let ubah = false;
+  if(!c || typeof c!=='object') return false;
+  Object.keys(c).forEach(k=>{ const v = c[k]; if(typeof v==='string' && v.length>2000 && /^data:image/.test(v)){ if(k==='qrisImage') c[k] = null; else delete c[k]; ubah = true; } });
+  return ubah;
+}
+(function lwCabangRinganAwal(){
+  try{ let u = false; (LW.state.cabang||[]).forEach(c=>{ if(lwCabangRingan(c)) u = true; }); if(u) lwSaveLocalOnly(K.cabang, LW.state.cabang); }catch(e){}
+})();
 // v1.9.13: catatan arsip yg ordernya TIDAK ada lagi di HP (kalau order itu
 // ditarik ulang dari server, yang dihitung order aslinya - tidak dobel).
 function lwKasArsipAktif(){
@@ -2555,13 +2646,34 @@ function lwJadwalKelasB(){
 LW._laporPerangkatAt = 0;
 async function lwLaporPerangkat(paksa){
   if(!navigator.onLine || !LW.state.session) return;
-  if(!paksa && Date.now() - LW._laporPerangkatAt < 6*3600000) return;
+  // v1.9.34: memori >= 70% dilaporkan lebih sering (tiap 30 menit), selain itu tiap 6 jam.
+  const pny = lwPenyimpananInfo();
+  const jeda = pny.persen >= 70 ? 30*60000 : 6*3600000;
+  if(!paksa && Date.now() - LW._laporPerangkatAt < jeda) return;
   const kode = String(LW.deviceTag()||'').replace(/[^A-Za-z0-9]/g,''); if(!kode) return;
   const cb = curCabang() || {};
-  const isi = { kode, versi: LW.VERSI, cabangId: cb.id||'', cabangNama: cb.nama||'', kasir: curKaryawan()?.nama||'', waktu: Date.now() };
+  const isi = { kode, versi: LW.VERSI, cabangId: cb.id||'', cabangNama: cb.nama||'', kasir: curKaryawan()?.nama||'', waktu: Date.now(),
+    memPersen: pny.persen, memKarakter: pny.terpakai, memRinci: lwMemoriRinci(), nOrder: (LW.state.orders||[]).length, nKonsumen: (LW.state.konsumen||[]).length, nAntrean: LW.api.getQueue().length, bisaDibuang: lwHitungBisaDibuang().n };
   try{
     const res = await lwFetchT(`${LW_API_BASE}?action=set`, {method:'POST', headers:{'X-Api-Key': LW.API_KEY, 'Content-Type':'application/json'}, body: JSON.stringify({key:'lw-perangkat-'+kode, value: JSON.stringify(isi)})});
     const j = await res.json(); if(j && j.ok) LW._laporPerangkatAt = Date.now();
+  }catch(e){}
+  // Perintah dari Web Admin ("Minta bersihkan"): dijalankan sekali per perintah, hanya bila semua data sudah terkirim.
+  try{
+    const r2 = await lwFetchT(`${LW_API_BASE}?action=get&key=${encodeURIComponent('lw-perintah-'+kode)}`, {headers:{'X-Api-Key': LW.API_KEY}});
+    const d2 = await r2.json();
+    if(d2 && d2.value){
+      const pr = JSON.parse(d2.value);
+      const terakhir = String(lwLoad('lw-perintah-terakhir','')||'');
+      if(pr && pr.bersihkan && pr.id && String(pr.id)!==terakhir){
+        if(LW.api.getQueue().length===0){
+          try{ localStorage.setItem('lw-perintah-terakhir', JSON.stringify(String(pr.id))); }catch(e){}
+          const n = lwBersihkanMemoriJalan(true);
+          try{ render(); }catch(e){}
+          lwToast('Admin meminta pembersihan memori: '+n+' nota dibuang.', 3500);
+        }
+      }
+    }
   }catch(e){}
 }
 // v1.4.21: ikut siklus sinkron rutin - unggah foto yg tertunda, dan baca
@@ -4306,7 +4418,7 @@ function viewHome(){
     </div>
   </div>
   <div class="content">
-    ${pnyHome.persen>=80 ? `<div class="card" style="margin-bottom:12px;border-color:var(--warn);background:var(--warn-soft,#FDECEA);"><div style="font-weight:700;color:var(--warn);">Penyimpanan HP ${pnyHome.persen}% - hampir penuh</div><div class="small" style="margin-top:4px;">Pastikan HP online supaya data terkirim ke server, lalu kabari admin.</div></div>` : ''}
+    ${pnyHome.persen>=70 ? `<div class="card" style="margin-bottom:12px;border-color:${pnyHome.persen>=90?'var(--warn)':'#B45309'};background:${pnyHome.persen>=90?'var(--warn-soft,#FDECEA)':'#FFF7E6'};"><div style="font-weight:700;color:${pnyHome.persen>=90?'var(--warn)':'#B45309'};">Memori aplikasi ${pnyHome.persen}% ${pnyHome.persen>=90?'- hampir penuh, data baru bisa gagal tersimpan!':'- mulai penuh'}</div><div class="small" style="margin-top:4px;">Pastikan HP online, lalu bersihkan nota lama yang sudah terkirim.</div><button class="btn btn-ok btn-sm" style="margin-top:8px;width:auto;" onclick="lwBersihkanMemoriBuka()">Bersihkan sekarang</button></div>` : ''}
     ${hariIniMenu ? `
     <div class="card" style="margin-bottom:14px;">
       <div class="small muted">Posisi Kas Hari Ini · ${LW.fmtTanggal(hariIniIsoMenu)}</div>
@@ -9846,7 +9958,7 @@ function viewOrderBayarQris(){
     <div class="card center">
       ${cb.qrisImage
         ? `<img src="${cb.qrisImage}" alt="QRIS" style="max-width:220px;width:100%;margin:0 auto;display:block;border-radius:10px;">`
-        : `<div class="empty-state" style="padding:26px 10px;">QRIS belum diatur untuk outlet ini.<br>Tambahkan di Pengaturan &gt; Cabang.</div>`}
+        : `<div class="empty-state" style="padding:26px 10px;">Pelanggan scan QRIS yang tercetak di meja kasir.</div>`}
       <div class="small muted" style="margin-top:10px;">Scan QRIS untuk menyelesaikan pembayaran</div>
     </div>
   </div>
@@ -12102,9 +12214,6 @@ function lwOperasionalSheetHtml(){
       <input type="text" id="opCustomNote" placeholder="Tulis keterangan" style="display:none;margin-top:8px;">
       <label>Jumlah</label>
       <input type="text" inputmode="numeric" id="opJumlah" placeholder="0" oninput="this.value=LW.formatRibuan(this.value)">
-      <label style="margin-top:10px;">Foto Kwitansi (opsional)</label>
-      <label class="btn btn-outline btn-sm" style="width:auto;display:inline-block;cursor:pointer;margin:0;">Ambil / Pilih Foto<input type="file" accept="image/*" capture="environment" style="display:none;" onchange="lwOperasionalFotoChange(this)"></label>
-      <div id="opFotoPreview" style="margin-top:8px;"></div>
       <div class="field-err" id="opErr"></div>
       <div class="btn-row" style="margin-top:16px;">
         <button class="btn btn-outline line-muted" onclick="lwCloseSheet()">BATAL</button>
@@ -12140,7 +12249,7 @@ function lwSimpanOperasional(ok){
   const jumlah = parseInt((document.getElementById('opJumlah').value||'').replace(/[^0-9]/g,''))||0;
   if(jumlah<=0){ errEl.textContent='Jumlah belum diisi.'; errEl.style.display='block'; return; }
   if(!ok){ lwMintaKonfirmasi({ judul: tipe==='pemasukan' ? 'Simpan Pemasukan?' : 'Simpan Pengeluaran?', besar: LW.rp(jumlah), rinci:[keterangan, 'Tunai'], ok:'SIMPAN', aksi:()=>lwSimpanOperasional(true) }); return; }
-  LW.state.kasManual.push({id:LW.uid('op'), cabangId:curCabang().id, tanggal:LW.todayISO(), tipe, keterangan, jumlah, metode:'tunai', kategori, foto:LW._opFoto, kasir:curKaryawan()?.nama, createdAt:Date.now()});
+  LW.state.kasManual.push({id:LW.uid('op'), cabangId:curCabang().id, tanggal:LW.todayISO(), tipe, keterangan, jumlah, metode:'tunai', kategori, kasir:curKaryawan()?.nama, createdAt:Date.now()});
   persist('kasManual', K.kasManual);
   LW._opTab = tipe;
   LW._opFoto = null;
@@ -12182,9 +12291,10 @@ function viewEditPusat(){
   <div class="topbar"><button class="tb-btn" onclick="lwBack()">←</button><h1>Edit Data</h1></div>
   <div class="content">
     <div class="card" style="margin-bottom:12px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;"><div class="small muted">Penyimpanan HP</div><div style="font-weight:700;color:${warnaPny};">${pny.persen}%</div></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;"><div class="small muted">Memori aplikasi</div><div style="font-weight:700;color:${warnaPny};">${pny.persen}%</div></div>
       <div style="height:8px;background:var(--line);border-radius:6px;margin-top:6px;overflow:hidden;"><div style="height:100%;width:${pny.persen}%;background:${warnaPny};"></div></div>
-      <div class="small muted" style="margin-top:6px;">${pny.persen>=80 ? 'Hampir penuh - segera kabari admin. Pastikan HP online supaya data terkirim ke server.' : 'Aman.'}</div>
+      <div class="small muted" style="margin-top:6px;">${pny.persen>=90 ? 'Hampir penuh - bersihkan sekarang. HP harus online supaya data terkirim ke server.' : pny.persen>=70 ? 'Mulai penuh - sebaiknya dibersihkan.' : 'Aman.'}</div>
+      <button class="btn btn-outline btn-sm" style="margin-top:8px;width:auto;" onclick="lwBersihkanMemoriBuka()">Bersihkan memori</button>
     </div>
     <div class="card" style="margin-bottom:12px;">
       <div class="small muted" style="margin-bottom:6px;">Tentang aplikasi</div>
