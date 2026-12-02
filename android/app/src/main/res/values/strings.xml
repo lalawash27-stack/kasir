@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Lala Wash Kasir</string>
+    <string name="title_activity_main">Lala Wash Kasir</string>
+    <string name="package_name">id.lalawash.kasir</string>
+    <string name="custom_url_scheme">id.lalawash.kasir</string>
+</resources>

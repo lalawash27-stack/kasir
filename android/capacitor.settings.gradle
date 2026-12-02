@@ -1,0 +1,7 @@
+// Catatan: file ini aslinya "DO NOT EDIT - digenerate oleh capacitor update".
+// Baris project(':capacitor-android').projectDir diubah manual supaya proyek
+// ini bisa dibangun tanpa folder node_modules/ (tidak ikut diupload ke GitHub
+// krn ukurannya besar) - library capacitor-android disalin ke folder lokal
+// ./capacitor-android di sebelah folder app.
+include ':capacitor-android'
+project(':capacitor-android').projectDir = new File('./capacitor-android')
