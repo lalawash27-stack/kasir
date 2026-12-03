@@ -390,7 +390,7 @@ table.simple td.num,table.simple th.num{text-align:right;font-family:'IBM Plex M
 // dan layar masih kosong, tampilkan pesan error + tombol muat ulang
 // (bukan layar putih), supaya penyebabnya bisa difoto & dilaporkan.
 (function(){
-  window.LW_VERSI = '1.9.34'; window.LW_TGL_BUILD = '3 Des 2026';
+  window.LW_VERSI = '1.9.35'; window.LW_TGL_BUILD = '3 Des 2026';
   var errs = [];
   function tampil(){
     var app = document.getElementById('app');
@@ -1956,6 +1956,7 @@ async function lwSyncFromServer(manual){
   }catch(e){ console.warn('Sinkron apk-foto-config gagal:', e); }
   try{ lwFotoUnggahAntrian(); }catch(e){}
   try{ lwLaporPerangkat(true); }catch(e){}
+  try{ lwBonusCatat(true); }catch(e){}
   // --- harga PER CABANG (apk-harga-per-cabang): kalau cabang HP ini punya
   // tabel harga sendiri di Web Admin, pakai itu (menimpa harga global di atas).
   // Kalau belum ada, harga global tetap dipakai.
@@ -2400,12 +2401,25 @@ function lwKasArsipEntri(o){
 //  - Self Service: sudah selesai + lunas dan tanggalnya sebelum hari ini.
 //  - Satuan: lunas dan tanggalnya sebelum hari ini.
 // paksa=true (tombol Bersihkan): tanpa menunggu hari/tanggal berganti.
+// v1.9.35: true bila ada kerjaan/produksi pada order ini yang selesai dalam 2 hari terakhir.
+function lwOrderKerjaanBaru(o){
+  const b = Date.now() - 2*86400000;
+  if((o.pekerjaan||[]).some(k => (k.selesai||k.mulai||0) >= b)) return true;
+  const pr = o.produksi;
+  if(pr){
+    if(pr.diproses && (pr.diproses.waktu||0) >= b) return true;
+    if(pr.packingAt && pr.packingAt >= b) return true;
+  }
+  return false;
+}
 function lwOrderBolehDibuang(o, paksa){
   if(!o || !o.id) return false;
   const hari = (LW.state.sinkronCfg && LW.state.sinkronCfg.riwayatHari) || 1;
   const batas = paksa ? Date.now() + 1 : Date.now() - hari * 86400000;
   const hariIni = paksa ? '9999-12-31' : LW.todayISO();
   const ts = o.diambilAt || o.updatedAt || o.createdAt || 0;
+  // v1.9.35: order yang kerjaannya selesai <= 2 hari lalu TIDAK dibuang (bonus hari ini/kemarin dihitung dari sini)
+  if(lwOrderKerjaanBaru(o)) return false;
   if(o.kategori==='selfService') return !!o.selesaiSS && !!o.lunas && !!o.tanggal && o.tanggal < hariIni;
   if(o.kategori==='satuan') return !!o.lunas && !!o.tanggal && o.tanggal < hariIni;
   return !!o.diambilPelanggan && ts < batas;
@@ -2683,6 +2697,7 @@ async function lwFotoSinkronRutin(){
   if(!navigator.onLine || document.hidden) return;
   lwFotoUnggahAntrian();
   lwLaporPerangkat(false);
+  try{ lwBonusCatat(false); }catch(e){}
   if(Date.now() - LW._fotoCfgTarikAt < 5*60000) return;
   LW._fotoCfgTarikAt = Date.now();
   try{
@@ -10358,7 +10373,7 @@ function lwBonusDataNama(nama){
     if(r.status!=='selesai' || !r.selesai || (r.pekerjaNama||'Tanpa Nama')!==nama) return false;
     const t = lwTglLokalIso(r.selesai); return t>=start && t<=end;
   });
-  const { hari } = lwBonusKaryawanPeriode(karyawan, jobs, { start, end });
+  const { hari } = lwBonusPeriodeGabung(nama, karyawan, jobs, { start, end });
   return { nama, karyawan, start, end, hari, bonusAwal: lwBonusAwalDalam(karyawan, start, end) };
 }
 function lwStrukBonusPeriode(nama){
@@ -10376,7 +10391,7 @@ function lwStrukBonusPeriode(nama){
   ];
   if(!hari.length) L.push({c:'(belum ada kerjaan)'});
   hari.forEach(h=>{
-    L.push(lwTglPendekLap(h.tgl).padEnd(7) + String(h.notaCount).padStart(4) + String(h.jobs.length).padStart(7) + lwAngka(h.rawSubtotal).padStart(14));
+    L.push(lwTglPendekLap(h.tgl).padEnd(7) + (h.dariServer?'   -':String(h.notaCount).padStart(4)) + (h.dariServer?'      -':String(h.jobs.length).padStart(7)) + lwAngka(h.rawSubtotal).padStart(14));
   });
   L.push(LW_GARIS, lwSLR(`Total ${hari.length} hari`, lwAngka(sumRaw)));
   if(adj>0) L.push(lwSLR('Penyesuaian min.', '+ '+lwAngka(adj)));
@@ -10876,6 +10891,137 @@ function lwBonusKaryawanPeriode(karyawan, jobs, rentang){
   const totalBonus = hari.reduce((s,h)=>s+h.subtotal,0);
   return { hari, totalBonus };
 }
+
+// ===== v1.9.35: CATATAN BONUS HARIAN =====
+// HP menulis total bonus per orang per hari ke server (lw-bonus-hari-<tgl>); Web Admin boleh
+// mengoreksi (lw-bonus-koreksi-<tgl>). Rekap Bonus = hari lalu dari server + hari ini dihitung di HP.
+LW._bonusCache = null;
+function lwBonusCache(){
+  if(LW._bonusCache) return LW._bonusCache;
+  let c = null; try{ c = JSON.parse(localStorage.getItem('lwx-bonuscache')||'null'); }catch(e){}
+  if(!c || typeof c!=='object') c = {};
+  c.hari = c.hari||{}; c.koreksi = c.koreksi||{}; c.at = c.at||0;
+  return (LW._bonusCache = c);
+}
+function lwBonusCacheSimpan(){ try{ localStorage.setItem('lwx-bonuscache', JSON.stringify(LW._bonusCache)); }catch(e){} }
+function lwBonusBulanDaftar(){
+  const today = LW.todayISO();
+  const mulai = lwCutoffPeriodRange(lwShiftPeriode(today,-1)).start;
+  const out = []; let y = +mulai.slice(0,4), m = +mulai.slice(5,7);
+  const yz = +today.slice(0,4), mz = +today.slice(5,7);
+  while(y<yz || (y===yz && m<=mz)){ out.push(y+'-'+String(m).padStart(2,'0')); m++; if(m>12){ m=1; y++; } }
+  return out;
+}
+// Muat catatan dari server (bulan periode lalu s/d sekarang). Gagal/offline -> cache lama tetap dipakai.
+async function lwBonusMuat(force){
+  if(LW._bonusMuatJalan) return LW._bonusMuatJalan;
+  if(!force && LW._bonusMuatAt && Date.now()-LW._bonusMuatAt < 60000) return true;
+  if(!navigator.onLine) return false;
+  LW._bonusMuatJalan = (async()=>{
+    try{
+      const hari = {}, koreksi = {};
+      for(const bln of lwBonusBulanDaftar()){
+        for(const jenis of ['hari','koreksi']){
+          const res = await lwFetchT(`${LW_API_BASE}?action=list&prefix=${encodeURIComponent('lw-bonus-'+jenis+'-'+bln)}&limit=2000`, {headers:{'X-Api-Key': LW.API_KEY}});
+          const data = await res.json();
+          if(!data || !data.items) return false;
+          Object.keys(data.items).forEach(key=>{
+            let v; try{ v = JSON.parse(data.items[key]); }catch(e){ return; }
+            if(!v || typeof v!=='object') return;
+            const tgl = key.slice(('lw-bonus-'+jenis+'-').length);
+            if(jenis==='hari'){ const o = {}; Object.keys(v.orang||{}).forEach(n=>{ o[n] = Number(v.orang[n] && v.orang[n].rp)||0; }); hari[tgl] = o; }
+            else { const o = {}; Object.keys(v).forEach(n=>{ if(v[n] && typeof v[n]==='object') o[n] = { rp:Number(v[n].rp)||0, ket:v[n].ket||'' }; }); koreksi[tgl] = o; }
+          });
+        }
+      }
+      const c = lwBonusCache(); c.hari = hari; c.koreksi = koreksi; c.at = Date.now();
+      lwBonusCacheSimpan(); LW._bonusMuatAt = Date.now();
+      return true;
+    }catch(e){ return false; }
+    finally{ LW._bonusMuatJalan = null; }
+  })();
+  return LW._bonusMuatJalan;
+}
+// Nilai 1 hari 1 orang dari server: koreksi admin menggantikan catatan HP. null = tidak ada catatan.
+function lwBonusNilaiServer(nama, tgl){
+  const c = lwBonusCache();
+  const k = c.koreksi[tgl] && c.koreksi[tgl][nama]; if(k) return { rp:k.rp, koreksi:true, ket:k.ket };
+  const h = c.hari[tgl]; if(h && h[nama]!=null) return { rp:h[nama], koreksi:false };
+  return null;
+}
+// Gabungan periode: hari lalu = server (koreksi > catatan HP), kalau tak ada catatan pakai hitungan lokal;
+// hari ini = hitungan lokal. Hari <= bonusAwal.sampai: catatan server diabaikan (hindari hitung ganda).
+function lwBonusPeriodeGabung(nama, karyawan, jobs, rentang){
+  const { start, end } = rentang;
+  const today = LW.todayISO();
+  const lokal = lwBonusKaryawanPeriode(karyawan, jobs, rentang);
+  const sampai = karyawan && karyawan.bonusAwal && karyawan.bonusAwal.sampai || '';
+  const peta = {};
+  lokal.hari.forEach(h=>{ peta[h.tgl] = h; });
+  const c = lwBonusCache();
+  const semuaTgl = new Set(Object.keys(c.hari).concat(Object.keys(c.koreksi)));
+  semuaTgl.forEach(tgl=>{
+    if(tgl<start || tgl>end || tgl>=today || (sampai && tgl<=sampai)) return;
+    const v = lwBonusNilaiServer(nama, tgl); if(!v) return;
+    peta[tgl] = { tgl, shift:null, hariKey:tgl, jobs:[], rawSubtotal:v.rp, subtotal:v.rp, notaCount:0, disesuaikan:false, dariServer:true, koreksi:v.koreksi, ket:v.ket||'' };
+  });
+  const hari = Object.values(peta).sort((a,b)=> b.tgl.localeCompare(a.tgl));
+  const totalBonus = hari.reduce((s,h)=>s+h.subtotal,0);
+  return { hari, totalBonus, cacheAt: c.at };
+}
+function lwBonusInfoCacheHtml(){
+  const at = lwBonusCache().at;
+  if(!at) return '<p class="small muted" style="margin:8px 2px;">Riwayat bonus hari lalu belum termuat dari server. Sambungkan internet lalu buka lagi.</p>';
+  const d = new Date(at);
+  const jam = String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+  return `<p class="small muted" style="margin:8px 2px;">Bonus hari lalu dari catatan server, diperbarui ${LW.fmtTanggal(lwTglLokalIso(at)+'T00:00:00')} ${jam}. Bonus hari ini dihitung di HP ini.</p>`;
+}
+// Tulis catatan bonus hari ini & kemarin ke server (tiap orang: nilai dgn jumlah kerjaan terbanyak menang).
+LW._bonusCatatAt = 0;
+async function lwBonusCatat(paksa){
+  if(!navigator.onLine || !LW.state.session || lwModeLatihanAktif()) return false;
+  if(!paksa && Date.now()-LW._bonusCatatAt < 10*60000) return false;
+  if(LW._bonusCatatJalan) return false;
+  LW._bonusCatatJalan = true;
+  try{
+    const today = LW.todayISO();
+    const kemarin = lwTglLokalIso(Date.now()-86400000);
+    const semua = lwSemuaKerjaan().filter(r=>r.status==='selesai' && r.selesai);
+    let ok = true;
+    for(const tgl of [kemarin, today]){
+      const byNama = {};
+      semua.forEach(r=>{ if(lwTglLokalIso(r.selesai)===tgl){ const n = r.pekerjaNama||'Tanpa Nama'; (byNama[n] = byNama[n]||[]).push(r); } });
+      LW.state.karyawan.forEach(k=>{
+        if(!byNama[k.nama] && lwBonusDapatMin(k) && lwAktivitasKasirMs(k.nama).some(ms=>lwTglLokalIso(ms)===tgl)) byNama[k.nama] = [];
+      });
+      const namaList = Object.keys(byNama); if(!namaList.length) continue;
+      const key = 'lw-bonus-hari-'+tgl;
+      let lama = null;
+      try{
+        const rg = await lwFetchT(`${LW_API_BASE}?action=get&key=${encodeURIComponent(key)}`, {headers:{'X-Api-Key': LW.API_KEY}});
+        const jg = await rg.json(); if(jg && jg.value) lama = JSON.parse(jg.value);
+      }catch(e){ ok = false; continue; }
+      const orang = Object.assign({}, lama && lama.orang || {});
+      let ubah = false;
+      namaList.forEach(n=>{
+        const karyawan = LW.state.karyawan.find(k=>k.nama===n);
+        const rp = lwBonusKaryawanPeriode(karyawan, byNama[n], {start:tgl, end:tgl}).totalBonus;
+        const nBaru = byNama[n].length;
+        const ada = orang[n];
+        if(!ada || nBaru > (ada.n||0) || (nBaru===(ada.n||0) && rp!==ada.rp)){ orang[n] = { rp, n:nBaru, at:Date.now() }; ubah = true; }
+      });
+      if(!ubah) continue;
+      try{
+        const rs = await lwFetchT(`${LW_API_BASE}?action=set`, {method:'POST', headers:{'X-Api-Key': LW.API_KEY, 'Content-Type':'application/json'}, body: JSON.stringify({key, value: JSON.stringify({ tgl, orang, v:1 })})});
+        const js = await rs.json(); if(!(js && js.ok)) ok = false;
+      }catch(e){ ok = false; }
+    }
+    if(ok) LW._bonusCatatAt = Date.now();
+    return ok;
+  }catch(e){ return false; }
+  finally{ LW._bonusCatatJalan = false; }
+}
+
 // Klik nama (baris "Bonus Saya" atau salah satu baris freelance) di Rekap
 // Produksi TIDAK pindah halaman - rinciannya dibuka ke bawah (accordion)
 // persis di bawah baris itu juga, pola yang sama dgn LW._prodDaftarExpanded
@@ -10940,9 +11086,18 @@ function renderLaporanProduksi(){
     const nama = r.pekerjaNama || 'Tanpa Nama';
     (byNama[nama] = byNama[nama]||[]).push(r);
   });
+  // v1.9.35: muat catatan bonus hari lalu dari server (cache dipakai kalau offline)
+  if(!LW._bonusMuatAt || Date.now()-LW._bonusMuatAt >= 60000){
+    const sblm = lwBonusCache().at;
+    lwBonusMuat(false).then(ok=>{ if(ok && lwBonusCache().at!==sblm && LW.state.ui && LW.state.ui.view==='produksiList' || LW.state.ui.view==='laporan' || LW.state.ui.view==='laporanProduksi') render(); });
+  }
+  { const cc = lwBonusCache(); Object.keys(cc.hari).concat(Object.keys(cc.koreksi)).forEach(tgl=>{
+      if(tgl<start || tgl>end) return;
+      [cc.hari[tgl], cc.koreksi[tgl]].forEach(o=>{ if(o) Object.keys(o).forEach(n=>{ if(!byNama[n]) byNama[n] = []; }); });
+  }); }
   const buatRow = (nama, jobs) => {
     const karyawan = LW.state.karyawan.find(k=>k.nama===nama);
-    const { hari, totalBonus } = lwBonusKaryawanPeriode(karyawan, jobs, { start, end });
+    const { hari, totalBonus } = lwBonusPeriodeGabung(nama, karyawan, jobs, { start, end });
     const perJenis = {};
     jobs.forEach(j=>{ perJenis[j.jenis] = (perJenis[j.jenis]||0)+1; });
     const bonusAwal = lwBonusAwalDalam(karyawan, start, end);
@@ -10965,6 +11120,7 @@ function renderLaporanProduksi(){
       </div>
       <div class="small muted" style="margin-top:10px;">${isPrev?'Periode sebelumnya':'Periode berjalan'} - hanya 2 periode terakhir yang bisa ditampilkan. Mencakup kerjaan di semua outlet.</div>
     </div>
+    ${lwBonusInfoCacheHtml()}
     <div class="small muted" style="margin:16px 2px 8px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;">Bonus Saya</div>
     ${myRow ? lwLaporanProduksiRowHtml(myRow) : '<div class="empty-state">Belum ada kerjaan selesai pada periode ini</div>'}
     <div class="small muted" style="margin:18px 2px 8px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;">Bonus Produksi Freelance</div>
@@ -11002,6 +11158,16 @@ function lwLaporanProduksiRowHtml(r){
           </div>
         </div>`;
         const h = e.h;
+        if(h.dariServer) return `
+        <div style="border-top:1px solid var(--line);">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:var(--bg);">
+            <div>
+              <div style="font-weight:700;font-size:13.5px;">${LW.fmtTanggal(h.tgl)}</div>
+              <div style="font-size:11.5px;color:var(--muted);margin-top:1px;">${h.koreksi?'Dikoreksi admin'+(h.ket?' · '+LW.esc(h.ket):''):'Catatan bonus harian'}</div>
+            </div>
+            <div class="mono" style="font-weight:700;white-space:nowrap;">${LW.rp(h.subtotal)}</div>
+          </div>
+        </div>`;
         return `
         <div style="border-top:1px solid var(--line);">
           <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;cursor:pointer;background:var(--bg);" onclick="event.stopPropagation();lwBukaBonusHari(${nm},'${h.hariKey}')">
@@ -11708,7 +11874,8 @@ function lwLaporanProduksiHariIni(){
   const bonusAsli = jobs.reduce((s,j)=>s+lwBonusJob(karyawan,j),0);
   const totalBonus = hasilHari.totalBonus;
   const bonusAwal = lwBonusAwalDalam(karyawan, periode.start, periode.end);
-  const totalPeriode = lwBonusKaryawanPeriode(karyawan, jobsPeriode, { start:periode.start, end:todayIso }).totalBonus + bonusAwal;
+  try{ lwBonusMuat(false); }catch(e){}
+  const totalPeriode = lwBonusPeriodeGabung(myNama, karyawan, jobsPeriode, { start:periode.start, end:todayIso }).totalBonus + bonusAwal;
   return { nama: myNama, todayIso, jobs, perJenis, totalKerjaan: jobs.length, totalBonus, bonusAsli, rincian,
     dinaikkan: !!(hari && hari.disesuaikan), minHarian: lwBonusDapatMin(karyawan) ? (karyawan?.bonusMinShift||0) : 0,
     totalPeriode, periodeStart: periode.start, bonusAwal };
