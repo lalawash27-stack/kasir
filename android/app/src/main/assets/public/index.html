@@ -399,7 +399,7 @@ table.simple td.num,table.simple th.num{text-align:right;font-family:'IBM Plex M
 // dan layar masih kosong, tampilkan pesan error + tombol muat ulang
 // (bukan layar putih), supaya penyebabnya bisa difoto & dilaporkan.
 (function(){
-  window.LW_VERSI = '1.9.45'; window.LW_TGL_BUILD = '4 Des 2026';
+  window.LW_VERSI = '1.9.48'; window.LW_TGL_BUILD = '4 Des 2026';
   var errs = [];
   function tampil(){
     var app = document.getElementById('app');
@@ -2766,9 +2766,9 @@ function lwJadwalKelasB(){
 LW._laporPerangkatAt = 0;
 async function lwLaporPerangkat(paksa){
   if(!navigator.onLine || !LW.state.session) return;
-  // v1.9.34: memori >= 70% dilaporkan lebih sering (tiap 30 menit), selain itu tiap 6 jam.
+  // v1.9.48: melapor tiap 20 menit (selama aplikasi terbuka) berapa pun persennya; tiap laporan juga dicatat sebagai titik grafik riwayat (3 hari) di Web Admin > Sistem > Memori HP.
   const pny = lwPenyimpananInfo();
-  const jeda = pny.persen >= 70 ? 30*60000 : 6*3600000;
+  const jeda = 20*60000;
   if(!paksa && Date.now() - LW._laporPerangkatAt < jeda) return;
   const kode = String(LW.deviceTag()||'').replace(/[^A-Za-z0-9]/g,''); if(!kode) return;
   const cb = curCabang() || {};
@@ -2777,6 +2777,15 @@ async function lwLaporPerangkat(paksa){
   try{
     const res = await lwFetchT(`${LW_API_BASE}?action=set`, {method:'POST', headers:{'X-Api-Key': LW.API_KEY, 'Content-Type':'application/json'}, body: JSON.stringify({key:'lw-perangkat-'+kode, value: JSON.stringify(isi)})});
     const j = await res.json(); if(j && j.ok) LW._laporPerangkatAt = Date.now();
+  }catch(e){}
+  // v1.9.48: titik riwayat memori (antrean di RAM; dikirim sekaligus saat online, maks 12 titik)
+  try{
+    LW._memAntri = LW._memAntri || [];
+    LW._memAntri.push({ t: Date.now(), p: pny.persen, k: pny.terpakai, r: isi.memRinci });
+    if(LW._memAntri.length > 12) LW._memAntri = LW._memAntri.slice(-12);
+    const kirim = LW._memAntri.slice();
+    const rm = await lwFetchT(`${LW_API_BASE}?action=memori_catat`, {method:'POST', headers:{'X-Api-Key': LW.API_KEY, 'Content-Type':'application/json'}, body: JSON.stringify({ kode, cabangNama: cb.nama||'', kasir: curKaryawan()?.nama||'', versi: LW.VERSI, titik: kirim })});
+    const jm = await rm.json(); if(jm && jm.ok) LW._memAntri = LW._memAntri.slice(kirim.length);
   }catch(e){}
   // Perintah dari Web Admin ("Minta bersihkan"): dijalankan sekali per perintah, hanya bila semua data sudah terkirim.
   try{
@@ -3060,6 +3069,7 @@ function lwNav(view, params={}, push=true){
   }
   if(push && LW.state.ui.view) LW.state.ui.stack.push({view:LW.state.ui.view, params:LW.state.ui.params});
   const dariView = LW.state.ui.view;
+  if(view==='laporan' && dariView!=='laporan') LW._laporanTab = 'kirim'; // v1.9.46: Laporan selalu mulai di Kirim Laporan
   LW.state.ui.view = view; LW.state.ui.params = params;
   render();
   if(view!==dariView || push) lwAnimHal(1);
@@ -4823,6 +4833,46 @@ async function lwAjAntarKirim(){
     }});
 }
 // Batalkan antar ke rumah (sebelum Kirim ke Kurir): ongkir dikeluarkan lagi dari nota.
+/* ===== v1.9.47: DIAMBIL SENDIRI OLEH PELANGGAN (nota Antar ke rumah, sebelum barang dipegang kurir). Tanpa PIN Koreksi; ongkir tetap di nota. ===== */
+function lwAjAmbilSendiriBoleh(o){
+  return !!o && !o.dibatalkan && lwAjAntarSaja(o) && !o.diambilPelanggan && o.ajOutletId===curCabang()?.id && !o.ajDibawaKurirAt && !o.ajDiantarAt && window.LW_APP!=='kurir';
+}
+function lwAmbilSendiriBuka(orderId){
+  const o = LW.state.orders.find(x=>x.id===orderId); if(!lwAjAmbilSendiriBoleh(o)) return;
+  if(!navigator.onLine || !LW_API_BASE){ lwToast('Perlu internet untuk menutup pesanan antar', 3000); return; }
+  if(!o.lunas){ lwToast('Belum lunas - terima pembayaran dulu, baru bisa ditandai diambil', 4500); return; }
+  const ong = Number(o.ajOngkirAntar)||0;
+  lwOpenSheet(`<div class="sheet">
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:10px;"><span class="lw-tap lw-x" style="color:var(--warn);font-size:18px;cursor:pointer;line-height:1;" onclick="lwCloseSheet()">&times;</span><div class="hd" style="font-weight:700;font-size:15px;">Diambil sendiri oleh pelanggan</div></div>
+    <div class="small muted" style="margin-bottom:8px;">${LW.esc(o.konsumenNama||'')} · ${LW.notaLabel(o)}</div>
+    <div style="background:#FFF4E5;border:1.5px solid #F5B25C;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:12.5px;line-height:1.5;color:#8A4B00;">Nota ditandai sudah diambil. Pesanan antar ditutup dan hilang dari daftar kurir.${ong>0 ? ' Ongkir antar '+LW.rp(ong)+' tetap di nota, tidak dikembalikan.' : ''}</div>
+    <label>Alasan</label>
+    <textarea id="asAlasan" rows="2" placeholder="mis. pelanggan datang sendiri ke outlet"></textarea>
+    <div class="field-err" id="asErr"></div>
+    <div class="btn-row" style="margin-top:14px;">
+      <button class="btn btn-outline line-muted" onclick="lwCloseSheet()">TUTUP</button>
+      <button class="btn btn-ok" id="asOk" onclick="lwAmbilSendiriKirim('${o.id}')">SIMPAN</button>
+    </div></div>`);
+}
+async function lwAmbilSendiriKirim(orderId){
+  const o = LW.state.orders.find(x=>x.id===orderId); if(!lwAjAmbilSendiriBoleh(o)){ lwCloseSheet(); return; }
+  const errEl = document.getElementById('asErr'); const err = m=>{ if(errEl){ errEl.textContent = m; errEl.style.display='block'; } };
+  if(errEl) errEl.style.display='none';
+  const alasan = (document.getElementById('asAlasan')?.value||'').trim();
+  if(alasan.length<3){ err('Alasan wajib diisi (minimal 3 huruf).'); return; }
+  if(!o.lunas){ err('Belum lunas.'); return; }
+  const btn = document.getElementById('asOk'); if(btn){ btn.disabled = true; btn.textContent = 'Memproses...'; }
+  const k = curKaryawan()||{}, cb = curCabang()||{};
+  let r; try{ r = await lwAjBatalApi({ kode:o.ajKode, langkah:'ambilSendiri', alasan, oleh:(k.nama||''), cabangId:cb.id||'' }); }
+  catch(e){ err('Tidak terhubung ke server. Coba lagi.'); if(btn){ btn.disabled=false; btn.textContent='SIMPAN'; } return; }
+  if(!r.ok){ err(LW_AJB_ERR[r.j.error] || ('Gagal: '+(r.j.error||r.status))); if(btn){ btn.disabled=false; btn.textContent='SIMPAN'; } return; }
+  const now = Date.now();
+  delete o.ajKirimKurirAt; delete o.ajKirimKurirOleh;
+  o.ajDiambilSendiriAt = now; o.diambilPelanggan = true; o.diambilAt = now; o.updatedAt = now;
+  o.riwayatEdit = o.riwayatEdit || []; o.riwayatEdit.push({ alasan:'Diambil sendiri oleh pelanggan, antar '+(o.ajKode||'')+' tidak dijalankan · '+alasan, waktu:now, dieditOleh:k.nama||'-', disetujuiOleh:'-' });
+  persist('orders', K.orders);
+  lwCloseSheet(); lwToast('Ditandai diambil sendiri. Ongkir antar tetap di nota.', 3500); render();
+}
 function lwAjAntarBatalBuka(orderId){
   const o = LW.state.orders.find(x=>x.id===orderId); if(!lwAjAntarSaja(o)) return;
   const dibayar = (o.bayar||[]).reduce((s,b)=>s+(Number(b.jumlah)||0),0);
@@ -11022,6 +11072,12 @@ function lwPilihAksiLain(orderId){
         <div class="li-main"><div class="li-title">${x[1]}</div><div class="li-sub">${x[2]} · alasan &amp; PIN Koreksi</div></div>
         <span style="color:#1C5FB0;font-size:18px;">${LWI.chevronRight}</span>
       </div>`).join('') : ''}
+      ${lwAjAmbilSendiriBoleh(o) ? `
+      <div class="list-item" style="cursor:pointer;" id="aksiAmbilSendiri" onclick="lwCloseSheet();lwAmbilSendiriBuka('${o.id}')">
+        <div style="width:44px;height:44px;border-radius:10px;background:#E3F4E6;display:flex;align-items:center;justify-content:center;font-size:20px;color:#2F9E44;flex-shrink:0;">✓</div>
+        <div class="li-main"><div class="li-title">Diambil Sendiri oleh Pelanggan</div><div class="li-sub">Antar tidak dijalankan · ongkir antar tetap ditagih · cukup alasan</div></div>
+        <span style="color:#2F9E44;font-size:18px;">${LWI.chevronRight}</span>
+      </div>` : ''}
       ${modeSiap ? `
       <div class="list-item" style="cursor:pointer;" onclick="lwCloseSheet();lwPrintNotaKasir('${orderId}')">
         <div style="width:44px;height:44px;border-radius:10px;background:var(--info-soft);display:flex;align-items:center;justify-content:center;font-size:20px;color:var(--info);flex-shrink:0;">${LWI.printer}</div>
@@ -11131,7 +11187,7 @@ function renderRiwayatHariAccordion(groups, rowFn, emptyMsg){
    koreksi di renderLaporanProduksi) & Rekap Kas (kasir yg login, hari
    ini saja, saldo cash berjalan/carry-over ke hari berikutnya).
    ============================================================ */
-LW._laporanTab = 'kas'; // v1.9.39: tab Bonus Produksi & Laporan Produksi dihapus (diganti link halaman bonus)
+LW._laporanTab = 'kirim'; // v1.9.46: default Kirim Laporan. v1.9.39: tab Bonus Produksi & Laporan Produksi dihapus (diganti link halaman bonus)
 // Verifikasi QRIS di Laporan Kas (permintaan user): kasir isi saldo QRIS
 // Awal & Akhir shift (dicek manual dari rekening/aplikasi QRIS merchant),
 // lalu dibandingkan dgn QRIS yg tercatat otomatis di sistem (d.qris, lihat
@@ -11149,13 +11205,17 @@ LW._laporanKasQris = { awal:0, akhir:0, keterangan:'' };
 // tetap muat rapi di HP kecil.
 // v1.9.39: Laporan = Rekap Kas + Kirim Laporan (hanya kas). Bonus produksi dilihat di halaman web (lalawash.id/bonus).
 const LW_BONUS_URL = 'https://lalawash.id/bonus/';
+// v1.9.47: jumlah bonus kumulatif periode gaji berjalan (sama dengan total Rekap Bonus) di tombol Lihat Bonus Produksi Saya.
+function lwBonusTombolJumlah(){
+  try{ const h = lwLaporanProduksiHariIni(); if(!h || !(Number(h.totalPeriode)>0)) return ''; return ' · '+LW.rp(h.totalPeriode); }catch(e){ return ''; }
+}
 function viewLaporan(){
-  const tab = (LW._laporanTab==='kirim') ? 'kirim' : 'kas';
+  const tab = (LW._laporanTab==='kas') ? 'kas' : 'kirim';
   const tabDef = [['kas','Rekap Kas'],['kirim','Kirim Laporan']];
   const tabBar = `<div class="tabs">${tabDef.map(([id,lb])=>`<button class="${tab===id?'active':''}" onclick="lwLaporanTab('${id}')">${lb}</button>`).join('')}</div>`;
   const konten = tab==='kirim' ? renderLaporanKirim() : renderLaporanKas();
   const bolehBonus = (curKaryawan()?.peran||[]).includes('produksi');
-  const bonusLink = bolehBonus ? `<a href="${LW_BONUS_URL}" target="_blank" rel="noopener noreferrer" class="btn btn-outline" style="width:100%;margin-bottom:12px;display:flex;align-items:center;justify-content:center;text-decoration:none;box-sizing:border-box;">Lihat Bonus Produksi Saya</a>` : '';
+  const bonusLink = bolehBonus ? `<a href="${LW_BONUS_URL}" target="_blank" rel="noopener noreferrer" class="btn btn-outline" style="width:100%;margin-bottom:12px;display:flex;align-items:center;justify-content:center;text-decoration:none;box-sizing:border-box;">Lihat Bonus Produksi Saya${lwBonusTombolJumlah()}</a>` : '';
   return `
   <div class="topbar"><button class="tb-btn close" onclick="lwBack()">✕</button><h1>Laporan</h1></div>
   <div class="content">
@@ -13439,7 +13499,7 @@ function lwGeserTabAksi(arah){
   const v = LW.state.ui.view;
   let urut, aktif, pasang;
   if(v==='riwayat'){ urut=['produksi','satuan','selfService']; aktif=LW._riwayatSub; pasang=id=>{ LW._riwayatSub=id; }; }
-  else if(v==='laporan'){ urut=['kas','kirim']; aktif=LW._laporanTab==='kirim'?'kirim':'kas'; pasang=id=>{ LW._laporanTab=id; }; }
+  else if(v==='laporan'){ urut=['kas','kirim']; aktif=LW._laporanTab==='kas'?'kas':'kirim'; pasang=id=>{ LW._laporanTab=id; }; }
   else if(v==='operasional'){ urut=['pemasukan','pengeluaran']; aktif=LW._opTab||'pengeluaran'; pasang=id=>{ LW._opTab=id; }; }
   else if(v==='kodeApproval'){ urut=['pin','riwayat']; aktif=LW._kapTab==='riwayat'?'riwayat':'pin'; pasang=id=>{ LW._kapTab=id; }; }
   else return false;
