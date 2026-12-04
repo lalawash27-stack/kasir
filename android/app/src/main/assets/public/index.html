@@ -361,7 +361,7 @@ textarea{resize:vertical;}
 table.simple{width:100%;border-collapse:collapse;font-size:13px;}
 table.simple td,table.simple th{padding:8px 4px;border-bottom:1px solid var(--line);text-align:left;}
 table.simple td.num,table.simple th.num{text-align:right;font-family:'IBM Plex Mono',monospace;}
-.toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#222;color:#fff;padding:11px 18px;border-radius:24px;font-size:13px;z-index:200;max-width:88%;text-align:center;}
+.toast{position:fixed;left:50%;top:calc(72px + env(safe-area-inset-top));transform:translateX(-50%);pointer-events:none;background:#222;color:#fff;padding:11px 18px;border-radius:24px;font-size:13px;z-index:200;max-width:88%;text-align:center;}
 .empty-state{text-align:center;padding:50px 20px;color:var(--muted);}
 .chip-row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px;}
 .chip{padding:7px 13px;border-radius:20px;border:1.5px solid var(--line);background:#fff;font-size:12px;font-weight:600;cursor:pointer;}
@@ -399,7 +399,7 @@ table.simple td.num,table.simple th.num{text-align:right;font-family:'IBM Plex M
 // dan layar masih kosong, tampilkan pesan error + tombol muat ulang
 // (bukan layar putih), supaya penyebabnya bisa difoto & dilaporkan.
 (function(){
-  window.LW_VERSI = '1.9.48'; window.LW_TGL_BUILD = '4 Des 2026';
+  window.LW_VERSI = '1.9.49'; window.LW_TGL_BUILD = '4 Des 2026';
   var errs = [];
   function tampil(){
     var app = document.getElementById('app');
@@ -3095,7 +3095,7 @@ function lwPindahModul(view, params={}){
 }
 function lwToast(msg, ms){
   const t = document.createElement('div'); t.className='toast'; t.textContent = msg;
-  document.body.appendChild(t); setTimeout(()=>t.remove(), ms||2200);
+  document.body.appendChild(t); setTimeout(()=>t.remove(), ms||1500);
 }
 /* ---------- action sheet generik (Catatan, Pilih Metode Pembayaran) -
    tampil sebagai overlay di ATAS layar yang sedang aktif (layar di baliknya
