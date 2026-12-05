@@ -408,7 +408,7 @@ table.simple td.num,table.simple th.num{text-align:right;font-family:'IBM Plex M
 // dan layar masih kosong, tampilkan pesan error + tombol muat ulang
 // (bukan layar putih), supaya penyebabnya bisa difoto & dilaporkan.
 (function(){
-  window.LW_VERSI = '1.9.53'; window.LW_TGL_BUILD = '5 Des 2026';
+  window.LW_VERSI = '1.9.55'; window.LW_TGL_BUILD = '5 Des 2026';
   var errs = [];
   function tampil(){
     var app = document.getElementById('app');
@@ -11326,10 +11326,14 @@ function lwBonusCabMuat(paksa){
     .then(()=>{ LW._bonusCabJalan = false; if(LW.state.ui.view==='laporan' && LW._laporanTab==='bonus') render(); });
 }
 function lwBonusCabPerbarui(){ lwBonusCabMuat(true); render(); }
-function lwBonusCabBuka(nama){ LW._bonusDetail = nama; render(); try{ window.scrollTo(0,0); }catch(e){} }
+function lwBonusCabBuka(i){ const c = lwBonusCabAmbil(); const o = c && c.data && (c.data.orang||[])[i]; LW._bonusDetail = o ? o.nama : null; render(); try{ window.scrollTo(0,0); }catch(e){} }
 function lwBonusCabTutup(){ LW._bonusDetail = null; render(); }
 function lwBonusCabJam(at){ const d = new Date(at); return LW.pad2(d.getHours())+'.'+LW.pad2(d.getMinutes()); }
-function renderLaporanBonus(){
+function lwBonusLinkHtml(){
+  return `<div style="margin:18px 0 6px;padding:14px;border:1px dashed var(--line);border-radius:14px;background:#fff;text-align:center;"><a href="${LW_BONUS_URL}" target="_blank" rel="noopener noreferrer" style="color:var(--primary);font-weight:700;font-size:14px;text-decoration:none;">🔗 Lihat bonus produksi di server</a><div class="small muted" style="margin-top:4px;">Masuk dengan User ID dan PIN masing-masing</div></div>`;
+}
+function renderLaporanBonus(){ return renderLaporanBonusIsi() + lwBonusLinkHtml(); }
+function renderLaporanBonusIsi(){
   lwBonusCabMuat(false);
   const c = lwBonusCabAmbil(), cid = (curCabang()||{}).id;
   const ok = c && c.data && c.cid===cid;
@@ -11346,9 +11350,9 @@ function renderLaporanBonus(){
   const per = d.periode ? `${lwTglPendekLap(d.periode.start)} – ${lwTglLapLengkap(d.periode.end)}` : '';
   return `
   <div class="small muted" style="margin:4px 2px 8px;">Sedang mengerjakan produksi di cabang ini · periode gaji ${per}</div>
-  ${orang.length ? orang.map(o=>`
+  ${orang.length ? orang.map((o,i)=>`
     <div class="card" style="padding:0;overflow:hidden;margin-bottom:10px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:13px 14px;cursor:pointer;" onclick="lwBonusCabBuka('${LW.esc(o.nama).replace(/'/g,"\\'")}')">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:13px 14px;cursor:pointer;" onclick="lwBonusCabBuka(${i})">
         <div style="min-width:0;">
           <div style="font-weight:700;font-size:14.5px;">${LW.esc(o.nama)}</div>
           <div style="font-size:12px;color:var(--muted);margin-top:2px;">${o.freelance?'Freelance':((o.peran||[]).includes('kasir')?'Kasir · produksi':'Produksi')} · hari ini ${LW.rp(o.hariIni)}</div>
@@ -11371,7 +11375,7 @@ function lwBonusCabSebelumLabel(d){
 }
 function lwBonusCabDetailHtml(o, d){
   const peran = o.freelance?'Freelance':((o.peran||[]).includes('kasir')?'Kasir · produksi':'Produksi');
-  const q = LW.esc(o.nama).replace(/'/g,"\\'");
+  const q = (d.orang||[]).indexOf(o);
   return `
   <div class="small muted" style="margin:4px 2px 4px;"><a onclick="lwBonusCabTutup()" style="color:var(--primary);font-weight:700;">‹ Kembali</a></div>
   <div style="font-weight:700;font-size:16px;margin:0 2px 2px;">${LW.esc(o.nama)}</div>
@@ -11384,11 +11388,11 @@ function lwBonusCabDetailHtml(o, d){
   </div>
   <div class="card" style="margin-bottom:10px;"><div style="display:flex;justify-content:space-between;align-items:center;"><div><div style="font-weight:700;">Total bonus sebelumnya</div><div class="small muted">${lwBonusCabSebelumLabel(d)}</div></div><div class="mono" style="font-weight:700;font-size:16px;">${LW.rp(o.sebelumnya)}</div></div></div>
   <div class="card" style="background:var(--ok-bg,#eef8f1);margin-bottom:12px;"><div style="display:flex;justify-content:space-between;align-items:center;"><div style="font-weight:700;">Total periode ini</div><div class="mono" style="font-weight:700;color:var(--ok);font-size:18px;">${LW.rp(o.total)}</div></div></div>
-  <button class="btn btn-outline" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;" onclick="lwCetakBonusCab('${q}')">🖨 Print Bonus Produksi</button>`;
+  <button class="btn btn-outline" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;" onclick="lwCetakBonusCab(${q})">🖨 Print Bonus Produksi</button>`;
 }
-function lwStrukBonusCab(nama){
+function lwStrukBonusCab(i){
   const c = lwBonusCabAmbil(); if(!c || !c.data) return [];
-  const d = c.data, o = (d.orang||[]).find(x=>x.nama===nama); if(!o) return [];
+  const d = c.data, o = (d.orang||[])[i]; if(!o) return [];
   const L = [
     {c:'LALA WASH', b:true}, {c:(curCabang()||{}).nama||''}, {c:'BONUS PRODUKSI', b:true}, LW_GARIS,
     `Nama   : ${o.nama}`.slice(0,32), `Tanggal: ${lwTglLapLengkap(d.tgl)}`, `Periode: ${lwTglPendekLap(d.periode.start)} - ${lwTglLapLengkap(d.periode.end)}`.slice(0,32),
@@ -11404,7 +11408,7 @@ function lwStrukBonusCab(nama){
     {c:'TOTAL PERIODE', b:true}, {big:'Rp '+lwAngka(o.total), b:true}, {c:'Terima kasih'});
   return L;
 }
-function lwCetakBonusCab(nama){ lwCetakLaporan(lwStrukBonusCab(nama)); }
+function lwCetakBonusCab(i){ lwCetakLaporan(lwStrukBonusCab(i)); }
 
 // v1.9.53: Kirim Laporan langsung ke WhatsApp (tanpa pratinjau). Nomor admin aktif (Web Admin) = langsung ke chat admin; selain itu kasir memilih tujuan.
 function lwLaporanWaUrl(lines){
