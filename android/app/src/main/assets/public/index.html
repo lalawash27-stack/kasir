@@ -408,7 +408,7 @@ table.simple td.num,table.simple th.num{text-align:right;font-family:'IBM Plex M
 // dan layar masih kosong, tampilkan pesan error + tombol muat ulang
 // (bukan layar putih), supaya penyebabnya bisa difoto & dilaporkan.
 (function(){
-  window.LW_VERSI = '1.9.55'; window.LW_TGL_BUILD = '5 Des 2026';
+  window.LW_VERSI = '1.9.56'; window.LW_TGL_BUILD = '5 Des 2026';
   var errs = [];
   function tampil(){
     var app = document.getElementById('app');
@@ -2213,6 +2213,7 @@ async function lwSyncFromServer(manual){
           let local = LW.state.cabang.find(x=>x.id===inc.id);
           if(local){
             local.nama = inc.nama; local.alamat = inc.alamat; local.hp = inc.hp; local.kode = inc.kode; local.catatan = inc.catatan||'';
+            if(inc.jenis !== undefined) local.jenis = inc.jenis;   // v1.9.56: jenis cabang (Kurir) ikut tersinkron; sebelumnya hanya terbaca saat cabang pertama kali masuk HP
             lwCabangRingan(local);
             // qrisImage lokal sengaja TIDAK disentuh sama sekali di sini.
           } else {
@@ -4399,7 +4400,7 @@ async function lwDoLogin(){
   const allowedIds = (k.cabangIds && k.cabangIds.length) ? k.cabangIds : (k.cabangId ? [k.cabangId] : null);
   if(allowedIds && allowedIds.length && !allowedIds.includes(cabangId)){
     const namaCabang = allowedIds.map(id=>LW.state.cabang.find(c=>c.id===id)?.nama).filter(Boolean).join(', ');
-    errEl.textContent = `Karyawan "${k.nama}" tidak ditugaskan di cabang ini. Cabang yang diizinkan: ${namaCabang||'-'}.`;
+    errEl.textContent = namaCabang ? `Karyawan "${k.nama}" tidak ditugaskan di cabang ini. Cabang yang diizinkan: ${namaCabang}.` : 'Data cabang belum lengkap di HP ini. Hubungkan internet, tutup lalu buka ulang aplikasi, dan tunggu beberapa detik.';   // v1.9.56
     errEl.style.display='block';
     return;
   }
