@@ -408,7 +408,7 @@ table.simple td.num,table.simple th.num{text-align:right;font-family:'IBM Plex M
 // dan layar masih kosong, tampilkan pesan error + tombol muat ulang
 // (bukan layar putih), supaya penyebabnya bisa difoto & dilaporkan.
 (function(){
-  window.LW_VERSI = '1.9.56'; window.LW_TGL_BUILD = '5 Des 2026';
+  window.LW_VERSI = '1.9.57'; window.LW_TGL_BUILD = '6 Des 2026';
   var errs = [];
   function tampil(){
     var app = document.getElementById('app');
@@ -4014,17 +4014,23 @@ function lwBolehModulProduksi(){ return (curKaryawan()?.peran||[]).includes('pro
 function lwModeLatihanAktif(){ return !!LW.state.modeLatihan; }
 function lwOrderTerlihat(o){ return !!o.demo === lwModeLatihanAktif(); }
 function lwToggleModeLatihan(){
-  if(!curIsAdmin()){ lwToast('Hanya admin yang bisa mengubah Mode Latihan'); return; }
-  if(lwModeLatihanAktif()){ lwSetModeLatihan(false); return; }
+  // v1.9.57: peran admin sudah tidak ada -> dijaga password pemilik (LW_RESET_DATA_PASSWORD), bukan peran.
+  const _aktif = lwModeLatihanAktif();
   lwOpenSheet(`
     <div class="sheet">
-      <div class="hd center" style="font-weight:700;letter-spacing:.03em;margin-bottom:10px;">AKTIFKAN MODE LATIHAN?</div>
+      <div class="hd center" style="font-weight:700;letter-spacing:.03em;margin-bottom:10px;">${_aktif?'MATIKAN':'AKTIFKAN'} MODE LATIHAN?</div>
+      <input type="password" id="mlPassInput" placeholder="Password pemilik" inputmode="numeric" style="width:100%;margin-bottom:10px;">
       <p class="center muted small">Selama aktif, semua order baru yang dibuat (di HP manapun yang login) ditandai sebagai data latihan dan TIDAK ikut masuk Riwayat/Laporan/Kas asli. Matikan lagi dari Pengaturan kalau sudah selesai latihan.</p>
       <div class="btn-row" style="margin-top:16px;">
         <button class="btn btn-outline line-muted" onclick="lwCloseSheet()">BATAL</button>
-        <button class="btn btn-ok" onclick="lwSetModeLatihan(true)">AKTIFKAN</button>
+        <button class="btn btn-ok" onclick="lwModeLatihanKonfirm(${_aktif?'false':'true'})">${_aktif?'MATIKAN':'AKTIFKAN'}</button>
       </div>
     </div>`);
+}
+function lwModeLatihanKonfirm(aktif){
+  const el = document.getElementById('mlPassInput');
+  if(!el || String(el.value||'').trim() !== LW_RESET_DATA_PASSWORD){ lwToast('Password pemilik salah'); return; }
+  lwSetModeLatihan(aktif);
 }
 function lwSetModeLatihan(aktif){
   LW.state.modeLatihan = aktif;
@@ -13067,9 +13073,9 @@ function viewEditPusat(){
     <div class="list-item" onclick="lwBukaSinkronSheet()"><div class="li-main"><div class="li-title">Sinkronkan Data</div><div class="li-sub">Tarik data terbaru dari server &amp; kirim antrean yang belum terkirim (perlu password login)</div></div><span>›</span></div>
     <div class="list-item" onclick="lwNav('editKasList',{tipe:'pemasukan'})"><div class="li-main"><div class="li-title">Edit Pemasukan</div><div class="li-sub">Ubah / hapus catatan pemasukan</div></div><span>›</span></div>
     <div class="list-item" onclick="lwNav('editKasList',{tipe:'pengeluaran'})"><div class="li-main"><div class="li-title">Edit Pengeluaran</div><div class="li-sub">Ubah / hapus catatan pengeluaran</div></div><span>›</span></div>
+    <div class="list-item" onclick="lwToggleModeLatihan()"><div class="li-main"><div class="li-title">Mode Latihan</div><div class="li-sub">${latihanAktif?'Aktif - order latihan tidak masuk Riwayat/Laporan asli':'Nonaktif - butuh password pemilik'}</div></div><span style="color:${latihanAktif?'var(--ok)':'var(--muted)'};font-weight:700;font-size:11.5px;">${latihanAktif?'AKTIF':'MATI'}</span></div>
     ${admin ? `
     <div class="hd" style="font-weight:700;letter-spacing:.03em;margin:22px 0 10px;font-size:13px;color:var(--muted);">KHUSUS ADMIN</div>
-    <div class="list-item" onclick="lwToggleModeLatihan()"><div class="li-main"><div class="li-title">Mode Latihan</div><div class="li-sub">${latihanAktif?'Aktif - order latihan tidak masuk Riwayat/Laporan asli':'Nonaktif - nyalakan utk latihan kasir baru'}</div></div><span style="color:${latihanAktif?'var(--ok)':'var(--muted)'};font-weight:700;font-size:11.5px;">${latihanAktif?'AKTIF':'MATI'}</span></div>
     <div class="list-item" onclick="lwKonfirmasiResetTransaksi()"><div class="li-main"><div class="li-title" style="color:var(--warn);">Reset Data Transaksi</div><div class="li-sub">Hapus semua order/pelanggan/kas di HP ini saja - tidak bisa dibatalkan</div></div><span>›</span></div>
     ` : ''}
   </div>`;
