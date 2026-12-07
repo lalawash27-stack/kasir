@@ -408,7 +408,7 @@ table.simple td.num,table.simple th.num{text-align:right;font-family:'IBM Plex M
 // dan layar masih kosong, tampilkan pesan error + tombol muat ulang
 // (bukan layar putih), supaya penyebabnya bisa difoto & dilaporkan.
 (function(){
-  window.LW_VERSI = '1.9.62'; window.LW_TGL_BUILD = '7 Des 2026';
+  window.LW_VERSI = '1.9.63'; window.LW_TGL_BUILD = '7 Des 2026';
   var errs = [];
   function tampil(){
     var app = document.getElementById('app');
@@ -10081,11 +10081,11 @@ LW._antarPk = { key:'', status:'', tgl:'', slot:'', label:'' };
 function lwAntarPk(){ const P = LW._antarPk; if(!P) return { status:'' }; if(P.status==='penuh' && Date.now()-(P.at||0) > 120000) return { status:'' }; return P; }
 function lwAntarPkMuat(){
   if(!LW.cart || !LW.cart.ajAntar || !navigator.onLine || !LW_API_BASE) return;
-  const load = Math.max(1, lwAntarCartLoad()), key = String(load);
+  const load = Math.max(1, lwAntarCartLoad()), kec = String(LW.cart.kecepatan||''), key = load+'|'+kec;   // v1.9.63: perkiraan ikut kecepatan
   const P = LW._antarPk;
   if(P.key===key && (P.status==='muat' || P.status==='ok' || P.status==='penuh') && Date.now()-(P.at||0) < 120000) return;
   LW._antarPk = { key, status:'muat', tgl:'', slot:'', label:'', at:Date.now() };
-  Promise.resolve().then(()=>lwAjApi('aj_o_antar', {body:{cek:true, load, qty:Number(LW.cart.jumlahEfektif)||0}})).then(r=>{
+  Promise.resolve().then(()=>lwAjApi('aj_o_antar', {body:{cek:true, load, kecepatan:kec, qty:Number(LW.cart.jumlahEfektif)||0}})).then(r=>{
     const j = r && r.ok && r.j && r.j.ok ? r.j : null;
     if(!j) LW._antarPk = { key, status:'gagal', at:Date.now() };
     else if(j.perkiraan && j.perkiraan.tgl) LW._antarPk = { key, status:'ok', tgl:j.perkiraan.tgl, slot:j.perkiraan.slot, label:j.perkiraan.label||'', at:Date.now() };
