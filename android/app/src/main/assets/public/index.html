@@ -408,7 +408,7 @@ table.simple td.num,table.simple th.num{text-align:right;font-family:'IBM Plex M
 // dan layar masih kosong, tampilkan pesan error + tombol muat ulang
 // (bukan layar putih), supaya penyebabnya bisa difoto & dilaporkan.
 (function(){
-  window.LW_VERSI = '1.9.63'; window.LW_TGL_BUILD = '7 Des 2026';
+  window.LW_VERSI = '1.9.68'; window.LW_TGL_BUILD = '9 Des 2026';
   var errs = [];
   function tampil(){
     var app = document.getElementById('app');
@@ -2492,6 +2492,29 @@ async function lwCekSinyalHapusLatihan(){
 // Sinyal hapus DATA PELANGGAN per cabang (dikirim Web Admin). Hanya pelanggan
 // yang waktu uploadnya LEBIH LAMA dari sinyal yang dihapus - pelanggan yang
 // diupload setelah penghapusan tetap aman.
+// v1.9.64: sinyal nota dihapus di server (Transaksi Latihan / Hapus paksa / Hapus pelanggan + order) -> hapus salinan lokal HP ini.
+async function lwCekSinyalHapusOrder(){
+  if(!navigator.onLine) return false;
+  try{
+    const res = await lwFetchT(`${LW_API_BASE}?action=get&key=lw-clear-signal-order`, { headers:{ 'X-Api-Key': LW.API_KEY } });
+    const data = await res.json();
+    if(!data || !data.value) return false;
+    let sinyal; try{ sinyal = JSON.parse(data.value); }catch(e){ return false; }
+    if(!sinyal || !sinyal.waktu || !Array.isArray(sinyal.ids)) return false;
+    const seen = Number(lwLoad('lw-clear-signal-order-seen', 0)) || 0;
+    if(sinyal.waktu <= seen) return false;
+    const ids = new Set(sinyal.ids.filter(x=>x && x.id && (Number(x.t)||0) > seen).map(x=>String(x.id)));
+    let changed = false;
+    if(ids.size){
+      const sebelum = LW.state.orders.length;
+      LW.state.orders = LW.state.orders.filter(o=>!ids.has(String(o.id)));
+      if(LW.state.orders.length !== sebelum){ changed = true; lwSaveLocalOnly(K.orders, LW.state.orders); }
+    }
+    lwSave('lw-clear-signal-order-seen', sinyal.waktu);
+    if(changed && typeof lwToast==='function') lwToast('Nota yang dihapus Admin ikut dihapus dari HP ini.');
+    return changed;
+  }catch(e){ console.warn('Cek sinyal hapus nota gagal:', e); return false; }
+}
 async function lwCekSinyalHapusKonsumen(){
   if(!navigator.onLine) return false;
   try{
@@ -2739,9 +2762,10 @@ async function lw2wayPullSemua(){
     const hasil = await Promise.all(['konsumen','kasManual','verifikasiKas'].map(lw2wayPull));
     const hapusLatihan = await lwCekSinyalHapusLatihan();
     const hapusPelanggan = await lwCekSinyalHapusKonsumen();
+    const hapusOrder = await lwCekSinyalHapusOrder();
     const tarikUlang = await lwCekJumlahKonsumen(false);
     const ssOto = lwSelesaikanSSOtomatis();
-    if(hasil.some(Boolean) || hapusLatihan || hapusPelanggan || tarikUlang || ssOto) render();
+    if(hasil.some(Boolean) || hapusLatihan || hapusPelanggan || hapusOrder || tarikUlang || ssOto) render();
     // v1.9.13: cocokkan data kas dgn server (otomatis, paling sering tiap 6 jam,
     // atau segera kalau jumlah catatan kas di HP kurang dari di server).
     try{ await lwRekonsiliasiKas(false); }catch(e){}
@@ -4205,6 +4229,7 @@ function render(){
   else if(v==='operasional') html = viewOperasional();
   else if(v==='kasRiwayat') html = viewKasRiwayat();
   else if(v==='ajKasir') html = viewAjKasir();
+  else if(v==='antarCari') html = viewAntarCari();
   else if(v==='editPusat') html = viewEditPusat();
   else if(v==='editKasList') html = viewEditKasList();
   else if(v==='editOrderForm') html = viewEditOrderForm();
@@ -4762,7 +4787,7 @@ function lwAjPakaiKurir(o){ return !!o && !!o.ajKode && window.LW_APP!=='kurir';
 function lwLabelBiaya(o){ if(o && o.ajKode && !o.ajAntarSaja) return 'Ongkir Antar Jemput'; if(!o || !o.ajAntarSaja) return 'Biaya Tambahan'; return (Number(o.biayaTambahan)||0) > (Number(o.ajOngkirAntar)||0) ? 'Biaya Tambahan + Ongkir Antar' : 'Ongkir Antar'; }
 function lwAjAntarBoleh(o){
   return !!o && window.LW_APP!=='kurir' && !o.ajKode && !o.dibatalkan && !o.diambilPelanggan && o.cabangId===curCabang()?.id
-    && ['dropOffWash','dropOffNoWash','dropOff'].includes(o.kategori) && o.sumber!=='1010dry';
+    && ['dropOffWash','dropOffNoWash','dropOff'].includes(o.kategori);   // v1.9.65: semua drop off boleh (1010Dry tidak dikecualikan lagi)
 }
 function lwAjAntarLoad(o){
   const cfg = LW._ajPsCfg || {}, j = Number(o.jumlah)||0;
@@ -4782,6 +4807,28 @@ function lwAjAntarMulai(orderId){
   lwNav('ajKasir', {antar:o.id});
   if(String(LW._ajPs.hp).replace(/\D/g,'').length >= 9) setTimeout(()=>{ if(LW._ajPs.mode==='antar' && !LW._ajPs.cari) lwAjPsCari(); }, 50);
 }
+// v1.9.65: LAYANAN ANTAR (menu Satuan, paling atas): cari nota drop off (nama / no HP / no nota) lalu lanjut ke alur Antar ke Rumah yang sudah ada.
+LW._antarQ = '';
+function lwAntarCariDaftar(q){
+  q = String(q||'').trim().toLowerCase(); const qd = q.replace(/\D/g,'');
+  return (LW.state.orders||[]).filter(o=>lwAjAntarBoleh(o)).filter(o=>{
+    if(!q) return true;
+    return String(o.konsumenNama||'').toLowerCase().includes(q) || String(o.nomor||'').toLowerCase().includes(q) || String(LW.notaLabel(o)||'').replace(/<[^>]*>/g,'').toLowerCase().includes(q) || (qd.length>=3 && String(o.konsumenHp||'').replace(/\D/g,'').includes(qd));
+  }).sort((a,b)=>(Number(b.createdAt)||Number(b.updatedAt)||0)-(Number(a.createdAt)||Number(a.updatedAt)||0)).slice(0,30);
+}
+function lwAntarCariIsi(){
+  const L = lwAntarCariDaftar(LW._antarQ);
+  if(!L.length) return `<div class="card muted center" style="padding:22px;">${LW._antarQ ? 'Tidak ada nota drop off yang cocok (yang sudah diantar / diambil / punya antar tidak tampil).' : 'Belum ada nota drop off yang bisa diantar.'}</div>`;
+  const st = {antrian:'Antrian', diproses:'Diproses', siap:'Siap Diambil'};
+  return L.map(o=>{ const s = st[produksiStatus(o)]||''; return `<div class="list-item" style="cursor:pointer;" onclick="lwAjAntarMulai('${LW.esc(o.id)}')"><div class="li-main"><div class="li-title">${LW.esc(o.konsumenNama||'-')} <span class="mono small muted">${LW.notaLabel(o)}</span></div><div class="li-sub">${LW.esc(o.layananLabel||'')} · ${lwFmtJml(o.jumlah)} ${LW.esc(o.satuanLabel||'')}${s?' · '+s:''}${o.lunas?' · Lunas':''}</div></div><div class="small" style="color:#1C5FB0;font-weight:700;">ANTAR ›</div></div>`; }).join('');
+}
+function lwAntarCariInput(v){ LW._antarQ = v; const el = document.getElementById('antarCariList'); if(el) el.innerHTML = lwAntarCariIsi(); }
+function viewAntarCari(){
+  return `<div class="topbar"><button class="tb-btn" onclick="lwBack()">←</button><h1>Antar ke Rumah</h1></div><div class="content">
+    <p class="small muted" style="margin:0 0 8px;">Cari nota drop off (nama, no. HP, atau no. nota), lalu pilih untuk mengatur antar &amp; pembayaran ongkir.</p>
+    <input type="text" id="antarCariQ" autocomplete="off" placeholder="nama / no.handphone / no.nota" value="${LW.esc(LW._antarQ)}" oninput="lwAntarCariInput(this.value)" style="margin-bottom:10px;">
+    <div id="antarCariList">${lwAntarCariIsi()}</div></div>`;
+}
 function lwAjAntarOngkirSaatIni(){ const o = lwAjAntarOrder(); return o ? lwAjAntarOngkir(lwAjAntarLoad(o)) : 0; }
 // v1.9.32: ongkir antar yang digratiskan kode (dari kode di Konfirmasi Order yang masih menunggu, atau kode yang dipasang di layar Antar)
 function lwAjAntarGratis(o, ong){
@@ -4790,6 +4837,14 @@ function lwAjAntarGratis(o, ong){
   if(o && !o.diskon && F.kode) return ong;
   return 0;
 }
+// v1.9.66: kode unik QRIS (10-99) untuk antar yang dibayar ke kurir; tidak sama dengan kode yang masih menunggu bayar di HP ini.
+function lwAjKuBaru(){
+  const pakai = new Set((LW.state.orders||[]).filter(x=>x && x.ajKuStatus==='tunda' && !x.lunas && !x.dibatalkan).map(x=>Number(x.ajKodeUnik)||0));
+  for(let i=0;i<50;i++){ const k = 10 + Math.floor(Math.random()*90); if(!pakai.has(k)) return k; }
+  return 10 + Math.floor(Math.random()*90);
+}
+// v1.9.66: Kirim ke Kurir untuk antar yang dibayar di kasir hanya bila nota sudah lunas (satu penerima uang: kasir).
+function lwAjKirimTerkunci(o){ return !!o && !!o.ajAntarSaja && o.ajBayarKe!=='kurir' && !o.lunas; }
 function lwAjAntarOrder(){ return LW._ajPs && LW._ajPs.mode==='antar' ? LW.state.orders.find(x=>x.id===LW._ajPs.orderId) : null; }
 function lwAjAntarHari(){ const c = LW._ajPsCfg, o = []; for(let i=0;i<=(Number(c.hariKedepan)||3)+7 && o.length<6;i++){ const t = lwAjPsTambahHari(c.hariIni, i); if(lwAjPsHariBuka(t) && c.slot.some(sl=>lwAjPsInfo(t, sl, 'a').tampil)) o.push(t); } return o; }
 function lwAjAntarNotaHtml(o){
@@ -4843,10 +4898,12 @@ async function lwAjAntarKirim(){
         if(!kr || !kr.ok || !kj || !kj.ok){ F.kirim = false; F.err = !kr ? 'Gagal menghubungi server untuk kode. Coba lagi.' : (({'kode-terpakai':'Kode sudah terpakai pesanan lain','kode-kedaluwarsa':'Kode sudah kedaluwarsa','kode-nonaktif':'Kode sudah tidak aktif','kode-salah':'Kode tidak dikenal'})[(kj||{}).error] || 'Kode ditolak server'); if(kr && kr.status===409) F.kode = null; render(); return; }
         klaimAntar = true;
       }
+      const sisaPra = Math.max(0, (Number(o.total)||0) + ong - lwAjAntarGratis(o, ong) - (o.bayar||[]).reduce((s,b)=>s+(Number(b.jumlah)||0),0));
+      const kuBaru = (F.bayar==='kurir' && sisaPra>0) ? lwAjKuBaru() : 0;
       const lepasKlaim = ()=>{ if(klaimAntar){ lwFetchT(`${LW_API_BASE}?action=kdk_lepas`, { method:'POST', headers:{'Content-Type':'application/json','X-Api-Key':LW.API_KEY}, body: JSON.stringify({ orderId:o.id }) }, 10000).catch(()=>{}); klaimAntar = false; } };
       const body = { orderId:o.id, notaNo:o.nomor||'', cabangId:cb.id||'', cabangNama:cb.nama||'', oleh:peg.nama||'', hp:F.hp, nama:F.cari.ada ? '' : F.nama.trim(),
         layanan:o.layananKey||'', layananLabel:o.layananLabel||'', kecepatan:o.kecepatan||'', qty:Number(o.jumlah)||0, unit: String(o.satuanLabel||'').toLowerCase().includes('load') ? 'load' : 'kg',
-        load, antar: jamPel ? undefined : {tgl:F.antarTgl, slot:F.antarSlot}, bayar:F.bayar, catatan:(F.catatan||'').trim(), lokasiOleh: lokPel ? 'pelanggan' : 'kasir', jamOleh: jamPel ? 'pelanggan' : 'kasir' };
+        load, antar: jamPel ? undefined : {tgl:F.antarTgl, slot:F.antarSlot}, bayar:F.bayar, catatan:(F.catatan||'').trim(), kodeUnik:kuBaru, lokasiOleh: lokPel ? 'pelanggan' : 'kasir', jamOleh: jamPel ? 'pelanggan' : 'kasir' };
       if(!lokPel && (F.ubahLok || !F.cari.ada)) body.lokasi = { lat:F.lok.lat, lng:F.lok.lng, alamat:String(F.lok.alamat||'').trim(), patokan:String(F.lok.patokan||'').trim() };
       if(F.foto && !lokPel) body.foto = F.foto;
       let r = null; try{ r = await lwAjApi('aj_o_antar', {body}); }catch(e){ r = null; }
@@ -4860,6 +4917,7 @@ async function lwAjAntarKirim(){
       // ongkir masuk nota outlet yang sama
       const now = Date.now(), ongkir = Number(r.j.ongkir)||ong;
       o.ajKode = r.j.kode; o.ajAntarSaja = true; o.ajOngkirAntar = ongkir; o.ajOutletId = cb.id; o.ajTerimaAt = now; o.ajBayarKe = F.bayar; if(r.j.link) o.ajLink = r.j.link;
+      if(kuBaru>0){ o.ajKodeUnik = kuBaru; o.ajKuStatus = 'tunda'; }   // v1.9.66: total tetap utuh; dipotong hanya bila dibayar QRIS
       o.biayaTambahan = (Number(o.biayaTambahan)||0) + ongkir; o.total = (Number(o.total)||0) + ongkir;
       // v1.9.32: kode gratis ongkir antar -> ongkir tetap tertulis, lalu dipotong penuh (baris potongan di nota)
       let gr = 0;
@@ -4878,7 +4936,7 @@ async function lwAjAntarKirim(){
       const sisa = Math.max(0, o.total - dibayar);
       const minta = lokPel && jamPel ? 'Mohon isi lokasi rumah\ndan pilih jam antar:' : (lokPel ? 'Mohon isi lokasi rumah:' : (jamPel ? 'Mohon pilih jam antar:' : ''));
       const jadwal = jamPel ? '' : `${lwAjPsLabelHariIso(p.antar&&p.antar.tgl)}, ${(p.antar&&p.antar.label)||''}`;
-      const tagih = sisa ? `Tagihan: *${LW.rpWa(sisa)}*\n(${gr ? 'ongkir antar gratis' : 'termasuk ongkir '+LW.rpWa(ongkir)})\n` + (bayarKe==='kurir' ? 'Bayar QRIS di link, atau tunai ke kurir.' : 'Bayar di outlet.') : `${gr ? 'Ongkir antar gratis.' : 'Ongkir '+LW.rpWa(ongkir)+' sudah masuk nota.'}\nNota sudah lunas.`;
+      const tagih = sisa ? `Tagihan: *${LW.rpWa(sisa)}*\n(${gr ? 'ongkir antar gratis' : 'termasuk ongkir '+LW.rpWa(ongkir)})\n` + (bayarKe==='kurir' ? (kuBaru>0 ? `Bayar ke kurir saat antar:\nTunai *${LW.rpWa(sisa)}*\nQRIS/transfer *${LW.rpWa(Math.max(0,sisa-kuBaru))}*` : 'Bayar ke kurir saat antar.') : 'Bayar di outlet (kasir).') : `${gr ? 'Ongkir antar gratis.' : 'Ongkir '+LW.rpWa(ongkir)+' sudah masuk nota.'}\nNota sudah lunas.`;
       const teks = minta
         ? `Halo ${p.nama||nama},\ncucian ${LW.notaPendek(o.nomor)} akan diantar ke rumah.\n\n${minta}\n${url}` + (jadwal ? `\n\nJadwal antar:\n${jadwal}` : '') + `\n\n${tagih}`
         : `Halo ${p.nama||nama},\ncucian ${LW.notaPendek(o.nomor)} akan diantar:\n${jadwal}\n\n${tagih}` + (url ? `\n\n${url}` : '');
@@ -5266,6 +5324,7 @@ function lwAjOutlet(o){ return !!o && !!o.ajKode && !o.ajAntarSaja && window.LW_
 async function lwAjKirimKurir(orderId){
   const o = LW.state.orders.find(x=>x.id===orderId); if(!o || !o.ajKode) return;
   if(o.ajKirimKurirAt){ lwToast('Sudah dikirim ke kurir'); return; }
+  if(lwAjKirimTerkunci(o)){ lwToast('Nota belum lunas. Terima pembayaran di kasir dulu (tunai/QRIS), baru kirim ke kurir.', 4500); return; }
   if(!navigator.onLine || !LW_API_BASE){ lwToast('Perlu internet untuk mengirim ke kurir', 3000); return; }
   const cb = curCabang(); const peg = curKaryawan()||{};
   let r = null, j = {};
@@ -5371,7 +5430,7 @@ async function lwAjBatalKirim(){
       if(o.diskon && o.diskon.tipe==='gratis' && o.diskon.gItem==='ongkirAntar'){ if(o.diskon.asal==='antar'){ lwKodeLepasOrder(o); delete o.diskon; } else o.diskon.rp = 0; }
       const dib = (o.bayar||[]).reduce((s,b)=>s+(Number(b.jumlah)||0),0); o.lunas = dib >= o.total;
       o.riwayatEdit = o.riwayatEdit || []; o.riwayatEdit.push({ alasan:'Batal antar ke rumah '+(o.ajKode||'')+' · '+alasan, waktu:now, dieditOleh:k.nama||'-', disetujuiOleh:v.approver?.nama||'-' });
-      ['ajKode','ajAntarSaja','ajOngkirAntar','ajOutletId','ajTerimaAt','ajBayarKe','ajWaNota','antarLunas'].forEach(x=>{ delete o[x]; }); o.notaResetAt = now;
+      ['ajKode','ajAntarSaja','ajOngkirAntar','ajOutletId','ajTerimaAt','ajBayarKe','ajWaNota','antarLunas','ajKodeUnik','ajKuStatus'].forEach(x=>{ delete o[x]; }); o.notaResetAt = now;
     }
     if(d.langkah==='ambilOutlet'){ delete o.ajDibawaKurirAt; delete o.ajDibawaKurirOleh; }
     if(d.langkah==='tiba'){ if(o.ajDiantarAt && o.diambilPelanggan && Number(o.diambilAt)===Number(o.ajDiantarAt)){ o.diambilPelanggan = false; delete o.diambilAt; } delete o.ajDiantarAt; delete o.ajDiantarOleh; }
@@ -5423,8 +5482,8 @@ function lwAjKirimKurirTawarkan(orderId, pegNama){
   lwOpenSheet(`<div class="sheet">
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:10px;"><span class="lw-tap lw-x" style="color:var(--warn);font-size:18px;cursor:pointer;line-height:1;" onclick="lwCloseSheet()">&times;</span><div class="hd" style="font-weight:700;font-size:15px;">Dipacking · ${LW.esc(pegNama||'')}</div></div>
     <p class="small" style="margin:0 0 6px;"><b>${LW.esc(o.konsumenNama||'')}</b> · ${LW.notaLabel(o)} adalah pesanan <b>${o.ajAntarSaja?'Antar ke rumah':'Antar Jemput'}</b>.</p>
-    <p class="small muted" style="margin:0 0 12px;">${o.ajAntarSaja ? (o.lunas ? 'Nota sudah lunas.' : (o.ajBayarKe==='kurir' ? 'Tagihan dibayar ke kurir saat antar.' : '<b style="color:var(--warn);">Belum lunas</b> - terima pembayaran dulu; kurir baru bisa mengantar setelah lunas.')) : 'Tidak perlu WA ke pelanggan dan tidak menerima pembayaran - tagihan &amp; WA diurus kurir.'} Tekan KIRIM KE KURIR supaya pesanan muncul di APK Kurir. Paket tetap disimpan di outlet sampai kurir datang.</p>
-    <button class="btn btn-primary" style="width:100%;" onclick="lwAjKirimKurir('${o.id}')">KIRIM KE KURIR</button>
+    <p class="small muted" style="margin:0 0 12px;">${o.ajAntarSaja ? (o.lunas ? 'Nota sudah lunas.' : (o.ajBayarKe==='kurir' ? 'Tagihan dibayar ke kurir saat antar.' : '<b style="color:var(--warn);">Belum lunas</b> - pembayaran di kasir (tunai/QRIS), harus lunas dulu sebelum dikirim ke kurir.')) : 'Tidak perlu WA ke pelanggan dan tidak menerima pembayaran - tagihan &amp; WA diurus kurir.'} Tekan KIRIM KE KURIR supaya pesanan muncul di APK Kurir. Paket tetap disimpan di outlet sampai kurir datang.</p>
+    <button class="btn btn-primary" style="width:100%;${lwAjKirimTerkunci(o)?'opacity:.45;':''}" onclick="lwAjKirimKurir('${o.id}')">KIRIM KE KURIR</button>
     <button class="btn btn-outline line-muted" style="width:100%;margin-top:8px;" onclick="lwCloseSheet()">NANTI</button></div>`);
 }
 // ===== Paket dari Kurir (v1.9.14): kasir outlet menekan "Terima paket" =====
@@ -7473,7 +7532,7 @@ function viewProduksiDetail(){
       ${dd ? `<div class="dt-hist"><span style="color:var(--ok);">✓</span><span style="flex:1;min-width:0;">Diproses${dd.nama?' · '+LW.esc(dd.nama):''} · ${LW.fmtJam(dd.waktu)}${Number(dd.pakaian)>0?' · '+Number(dd.pakaian)+' pcs':''}</span>${(dd.v2 && lwFotoMode('pakaian')!=='off') || Number(dd.pakaian)>0 ? `<span style="color:var(--info);font-weight:600;cursor:pointer;margin-right:10px;" onclick="lwUbahPakaianBuka('${o.id}')">${Number(dd.pakaian)>0?'Ubah':'Isi pcs'}</span>` : ''}<span style="color:var(--warn);font-weight:600;cursor:pointer;" onclick="lwBatalTitikBuka('${o.id}','diproses')" ${pk?'hidden':''}>Batalkan</span></div>` : ''}
       ${selesaiRows.map(j=>`<div class="dt-hist"><span style="color:var(--ok);">✓</span><span style="flex:1;min-width:0;">${LW.esc(JOB_LABEL[j.jenis]||j.jenis)}${lwBagianKe(o,j)} · ${lwFmtJml(lwJmlJob(o,j))} ${LW.esc(sat)} · ${LW.esc(lwPegLabel(j))} · ${LW.fmtJam(j.selesai)}</span><span style="color:var(--warn);font-weight:600;cursor:pointer;" onclick="lwBatalSelesaiKerjaan('${o.id}','${lwJobKey(j)}')" ${pk?'hidden':''}>Batalkan</span></div>`).join('')}
       ${pk ? `<div class="dt-hist"><span style="color:var(--ok);">✓</span><span style="flex:1;min-width:0;">Dipacking · ${Number(o.produksi.packingJml)||1} packing · ${LW.esc(o.produksi.packingNama||'-')}${o.produksi.packingAt ? ' · '+LW.fmtJam(o.produksi.packingAt) : ''}</span><span style="color:var(--warn);font-weight:600;cursor:pointer;" onclick="lwBatalTitikBuka('${o.id}','packing')" ${o.diambilPelanggan?'hidden':''}>Batalkan</span></div>` : ''}
-      ${o.ajAntarSaja ? `<div class="dt-hist" id="ajAntarRow"><span style="color:#2F9E44;">✓</span><span style="flex:1;min-width:0;">Antar ke rumah ${LW.esc(o.ajKode)}${o.ajAntarLabel?' · '+LW.esc(lwAjAntarLabelTampil(o.ajAntarLabel)):''} · ongkir ${LW.rp(o.ajOngkirAntar||0)} · bayar ${o.ajBayarKe==='kurir'?'ke kurir':'di kasir'}${o.ajKirimKurirAt?' · dikirim ke kurir '+LW.fmtJam(o.ajKirimKurirAt)+(o.ajDibawaKurirAt?' · dibawa kurir':''):''}${o.ajMintaAntarAt?' · <b>diminta pelanggan dari nota</b>':''}</span></div>${lwAjAntarTandaHtml(o)}` : ''}
+      ${o.ajAntarSaja ? `<div class="dt-hist" id="ajAntarRow"><span style="color:#2F9E44;">✓</span><span style="flex:1;min-width:0;">Antar ke rumah ${LW.esc(o.ajKode)}${o.ajAntarLabel?' · '+LW.esc(lwAjAntarLabelTampil(o.ajAntarLabel)):''} · ongkir ${LW.rp(o.ajOngkirAntar||0)} · <b>Uang diterima: ${o.ajBayarKe==='kurir'?'KURIR':'KASIR'}</b>${o.ajKirimKurirAt?' · dikirim ke kurir '+LW.fmtJam(o.ajKirimKurirAt)+(o.ajDibawaKurirAt?' · dibawa kurir':''):''}${o.ajMintaAntarAt?' · <b>diminta pelanggan dari nota</b>':''}</span></div>${lwAjAntarTandaHtml(o)}` : ''}
       ${lwAjOutlet(o) && o.ajOutletId===curCabang()?.id ? `<div class="dt-hist" id="ajbTerimaRow"><span style="color:#1C5FB0;">✓</span><span style="flex:1;min-width:0;">Antar Jemput ${LW.esc(o.ajKode)} · diterima dari kurir${o.ajTerimaAt?' · '+LW.fmtJam(o.ajTerimaAt):''}</span>${!o.ajKirimKurirAt ? `<span style="color:var(--warn);font-weight:600;cursor:pointer;" onclick="lwAjBatalBuka('${LW.esc(o.ajKode)}','terima',{cabangCek:true,orderId:'${o.id}',info:'${LW.esc(LW.notaPendek(o.nomor))}'})">Batalkan</span>` : ''}</div>
       ${o.ajKirimKurirAt ? `<div class="dt-hist"><span style="color:#1C5FB0;">✓</span><span style="flex:1;min-width:0;">Dikirim ke kurir · ${LW.esc(o.ajKirimKurirOleh||'')} · ${LW.fmtJam(o.ajKirimKurirAt)}${o.ajDibawaKurirAt && !o.ajKembaliAt?' · dibawa kurir':''}</span>${!o.ajDibawaKurirAt ? `<span style="color:var(--warn);font-weight:600;cursor:pointer;" onclick="lwAjBatalBuka('${LW.esc(o.ajKode)}','kirim',{cabangCek:true,orderId:'${o.id}',info:'${LW.esc(LW.notaPendek(o.nomor))}'})">Batalkan</span>` : ''}</div>` : ''}` : ''}
       ${o.ajKembaliAt && lwAjPakaiKurir(o) ? `<div class="dt-hist" id="ajKembaliRow" style="background:#FFF4E5;border-radius:8px;padding:8px;"><span style="color:var(--warn);font-weight:800;">!</span><span style="flex:1;min-width:0;">Paket <b>dikembalikan kurir</b>${o.ajKembaliOleh?' '+LW.esc(o.ajKembaliOleh):''} · ${LW.fmtJam(o.ajKembaliAt)} · belum diterima kasir</span><span id="ajKembaliOk" style="color:#1C5FB0;font-weight:800;cursor:pointer;" onclick="lwAjTerimaKembali('${o.id}')">TERIMA KEMBALI</span></div>` : ''}
@@ -9406,6 +9465,7 @@ function viewOrderAddon(){
     ${mode==='optional' ? `<p class="center muted small" style="margin-bottom:10px;">Tambahan bersifat opsional - boleh dilewati kalau tidak ada tambahan.</p>` : ''}
     ${mainTotal>0? `<div class="list-item"><div class="li-main"><div class="li-title">${LW.esc(LW.cart.layananLabel||'')}</div><div class="li-sub">${LW.cart.jumlahEfektif} ${LW.cart.unit==='kg'?'kg':LW.cart.unit==='load'?'load':'unit'}</div></div><div class="mono" style="font-weight:700;">${LW.rp(mainTotal)}</div></div>` : ''}
     ${mode==='selfservice' ? lwSsPaketHtml(findQty) : ''}
+    ${mode==='satuan' && window.LW_APP!=='kurir' ? `<div class="card" style="padding:0;"><div class="list-item" style="cursor:pointer;border:none;" id="layananAntar" onclick="LW._antarQ='';lwNav('antarCari')"><div class="li-main"><div class="li-title">Antar ke Rumah</div><div class="li-sub">Tambah antar untuk nota drop off yang sudah ada</div></div><div class="small" style="color:#1C5FB0;font-weight:700;">CARI NOTA ›</div></div></div>` : ''}
     ${mode==='satuan' ? `<div class="card"><h2>Item Lainnya</h2>
       ${addon.map(a=>satuanRow(a.id,a.nama,a.harga,findQty(a.id))).join('')}
     </div>` : ''}
@@ -11220,12 +11280,7 @@ function lwPilihAksiLain(orderId){
         <div class="li-main"><div class="li-title">Edit / Hapus Transaksi</div><div class="li-sub">Ubah data atau batalkan transaksi ini (perlu alasan &amp; PIN Koreksi)</div></div>
         <span style="color:var(--warn);font-size:18px;">${LWI.chevronRight}</span>
       </div>
-      ${lwAjAntarBoleh(o) ? `
-      <div class="list-item" style="cursor:pointer;" id="aksiAntarRumah" onclick="lwCloseSheet();lwAjAntarMulai('${o.id}')">
-        <div style="width:44px;height:44px;border-radius:10px;background:#E3F4E6;display:flex;align-items:center;justify-content:center;font-size:20px;color:#2F9E44;flex-shrink:0;">${LWI_MENU && LWI_MENU.motor ? '<span style="width:28px;height:28px;display:inline-block;">'+LWI_MENU.motor+'</span>' : '🛵'}</div>
-        <div class="li-main"><div class="li-title">Antar ke rumah</div><div class="li-sub">Kurir mengantar cucian ini · ongkir antar masuk nota</div></div>
-        <span style="color:#2F9E44;font-size:18px;">${LWI.chevronRight}</span>
-      </div>` : ''}
+      <!-- v1.9.68: Antar ke rumah hanya lewat layanan Satuan (Antar ke Rumah) -->
       ${lwAjAntarSaja(o) && o.ajOutletId===curCabang()?.id && !o.ajKirimKurirAt ? `
       <div class="list-item" style="cursor:pointer;" id="ajb-antarSaja" onclick="lwCloseSheet();lwAjAntarBatalBuka('${o.id}')">
         <div style="width:44px;height:44px;border-radius:10px;background:#E3F0FF;display:flex;align-items:center;justify-content:center;font-size:20px;color:#1C5FB0;flex-shrink:0;">↩</div>
