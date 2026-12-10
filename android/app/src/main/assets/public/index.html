@@ -408,7 +408,7 @@ table.simple td.num,table.simple th.num{text-align:right;font-family:'IBM Plex M
 // dan layar masih kosong, tampilkan pesan error + tombol muat ulang
 // (bukan layar putih), supaya penyebabnya bisa difoto & dilaporkan.
 (function(){
-  window.LW_VERSI = '1.9.69'; window.LW_TGL_BUILD = '10 Des 2026';
+  window.LW_VERSI = '1.9.70'; window.LW_TGL_BUILD = '10 Des 2026';
   var errs = [];
   function tampil(){
     var app = document.getElementById('app');
@@ -5793,6 +5793,7 @@ function lwWaSelesaiTeks(o){
   ].join('\n');
 }
 function lwWaSelesaiUrl(o){
+  lwAjCfgDiam();   // v1.9.70: tarif antar dimuat dari daftar Siap Diambil juga (bukan hanya kartu terbuka)
   if(lwAjPakaiKurir(o)) return '';   // v1.9.16: WA pesanan Antar Jemput dikirim kurir (v1.9.21: termasuk antar saja)
   const phone = lwWaPhone(o.konsumenHp);
   return phone ? `https://wa.me/${phone}?text=${encodeURIComponent(lwWaSelesaiTeks(o))}` : '';
