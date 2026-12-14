@@ -408,7 +408,7 @@ table.simple td.num,table.simple th.num{text-align:right;font-family:'IBM Plex M
 // dan layar masih kosong, tampilkan pesan error + tombol muat ulang
 // (bukan layar putih), supaya penyebabnya bisa difoto & dilaporkan.
 (function(){
-  window.LW_VERSI = '1.9.70'; window.LW_TGL_BUILD = '10 Des 2026';
+  window.LW_VERSI = '1.9.72'; window.LW_TGL_BUILD = '14 Des 2026';
   var errs = [];
   function tampil(){
     var app = document.getElementById('app');
@@ -3234,6 +3234,44 @@ LW.renderSyncDot = function(){
 // Deteksi jalur mana yg dipakai: native (APK, plugin Bluetooth Classic/SPP)
 // atau web (Web Bluetooth API, BLE only, fallback utk PWA/browser biasa).
 function lwNativeApp(){ return !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()); }
+/* v1.9.72: KIRIM WA di APK. Mulai 14 Des 2026 tautan https://wa.me/... dari APK membuat WhatsApp macet di "Searching..." (di Chrome tetap normal).
+   Di APK semua tombol WA (tag <a> ber-href wa.me / api.whatsapp.com/send) dialihkan ke alamat langsung aplikasi: whatsapp://send?phone=..&text=..
+   (jalur yang sama dengan tombol "Open app" di halaman WhatsApp). Bila layar tidak berpindah dalam 1,6 detik, tautan lama dibuka sebagai cadangan.
+   Hanya di APK (Capacitor native). Matikan tanpa build ulang: localStorage 'lw-wa-lama' = '1'. href asli tidak diubah (onclick lwTandai tetap jalan). */
+function lwWaKeApp(url){
+  try{
+    const u = new URL(url); let phone = '', text = null;
+    if(u.hostname === 'wa.me'){ phone = u.pathname.replace(/\D/g,''); text = u.searchParams.get('text'); }
+    else if(u.hostname === 'api.whatsapp.com' && /^\/send\/?$/.test(u.pathname)){ phone = (u.searchParams.get('phone')||'').replace(/\D/g,''); text = u.searchParams.get('text'); }
+    else return '';
+    const q = []; if(phone) q.push('phone='+phone); if(text!==null) q.push('text='+encodeURIComponent(text));
+    return 'whatsapp://send' + (q.length ? '?'+q.join('&') : '');
+  }catch(e){ return ''; }
+}
+function lwWaNavigasi(u){ location.href = u; }
+function lwWaBukaApp(app, asli){
+  const t0 = Date.now(); let pergi = false;
+  const tandai = ()=>{ if(document.hidden) pergi = true; };
+  document.addEventListener('visibilitychange', tandai);
+  window.addEventListener('pagehide', ()=>{ pergi = true; }, { once:true });
+  setTimeout(()=>{
+    document.removeEventListener('visibilitychange', tandai);
+    // tidak ada cadangan bila aplikasi sudah berpindah / tertutup WhatsApp / timer tertunda lama (HP di-pause) -> hindari WhatsApp terbuka dua kali
+    if(pergi || document.hidden || Date.now()-t0 > 2800 || (document.hasFocus && !document.hasFocus())) return;
+    try{ window.open(asli, '_blank'); }catch(e){ location.href = asli; }
+  }, 1600);
+  lwWaNavigasi(app);
+}
+document.addEventListener('click', e=>{
+  try{
+    if(!lwNativeApp() || e.defaultPrevented) return;
+    try{ if(localStorage.getItem('lw-wa-lama') === '1') return; }catch(x){}
+    const a = e.target && e.target.closest && e.target.closest('a[href]'); if(!a) return;
+    const h = a.getAttribute('href') || ''; if(!/^https:\/\/(wa\.me\/|api\.whatsapp\.com\/send)/.test(h)) return;
+    const app = lwWaKeApp(h); if(!app) return;
+    e.preventDefault(); lwWaBukaApp(app, h);
+  }catch(x){ console.warn('lwWa', x); }
+}, true);
 let _lwBtListenerOk = false;
 function lwNativeBT(){
   const p = (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.LwBluetoothSerial) || null;
@@ -5357,7 +5395,7 @@ const LW_AJB_ERR = { 'sudah-diantar':'Pesanan sudah dalam tahap antar - tidak bi
   'sudah-diterima-outlet':'Paket sudah diterima outlet - minta kasir outlet membatalkan Terima paket dulu', 'batalkan-kirim-dulu':'Batalkan Kirim ke Kurir dulu',
   'sudah-diproses':'Cucian sudah mulai diproses - Terima paket tidak bisa dibatalkan', 'kurir-sudah-ambil-tugas':'Kurir sudah mengambil tugas antar - gunakan Tarik kembali dari kurir', 'kurir-sudah-berangkat':'Kurir sudah berangkat - minta kurir menekan KEMBALIKAN', 'sudah-diterima-kurir-lain':'Kerjaan sudah diterima kurir lain',
   'bukan-outlet-ini':'Paket ini milik outlet lain', 'outlet-tidak-menerima':'Outlet itu tidak dicentang sebagai penerima paket di Web Admin', 'outlet-sama':'Outlet tujuan sama',
-  'belum-dikirim':'Pesanan belum dikirim ke kurir', 'bukan-antar-saja':'Bukan pesanan antar dari nota outlet', 'bukan-tahap-ini':'Status pesanan sudah berubah - muat ulang', 'pesanan-tidak-ada':'Pesanan tidak ditemukan', 'alasan-kosong':'Alasan wajib diisi' };
+  'belum-dikirim':'Pesanan belum dikirim ke kurir', 'bukan-antar-saja':'Bukan pesanan antar dari nota outlet', 'bukan-tahap-ini':'Status pesanan sudah berubah - muat ulang', 'pesanan-tidak-ada':'Pesanan tidak ditemukan', 'alasan-kosong':'Alasan wajib diisi', 'dipegang-kurir':'Pesanan sedang dipegang kurir - tidak bisa diubah kasir' };
 async function lwAjBatalApi(body){
   const r = await lwFetchT(`${LW_API_BASE}?action=aj_batal_langkah`, { method:'POST', headers:{'Content-Type':'application/json','X-Api-Key': LW.API_KEY}, body: JSON.stringify(body) }, 15000);
   let j = {}; try{ j = await r.json(); }catch(e){}
@@ -5368,7 +5406,8 @@ async function lwAjBatalBuka(kode, langkah, opsi){
   if(!navigator.onLine || !LW_API_BASE){ lwToast('Perlu internet untuk membatalkan', 3000); return; }
   const k = curKaryawan()||{}, cb = curCabang()||{};
   let c; if(langkah==='kembalikan') c = { ok:true, j:{ ok:true } };   // v1.9.27: KEMBALIKAN (Kurir) memakai aj_k_lepas, bukan aj_batal_langkah
-  else try{ c = await lwAjBatalApi({ kode, langkah, cek:true, cabangId: opsi.cabangCek ? cb.id : '', outletId: opsi.outletId||'' }); }catch(e){ lwToast('Tidak terhubung ke server', 3000); return; }
+  else try{ c = await lwAjBatalApi({ kode, langkah, cek:true, cabangId: opsi.cabangCek ? cb.id : '', outletId: opsi.outletId||'', kurirId:k.id||'' }); }catch(e){ lwToast('Tidak terhubung ke server', 3000); return; }
+  if(!c.ok && c.j.error==='dipegang-kurir' && c.j.bisaDarurat){ opsi = Object.assign({}, opsi, { darurat:true, kurirNama:c.j.kurirNama||'' }); c = { ok:true, j:{ ok:true, orderId:c.j.orderId||'' } }; }   // v1.9.71: dipegang kurir -> Ambil alih (PIN Koreksi + alasan)
   if(!c.ok){ lwToast(LW_AJB_ERR[c.j.error] || ('Tidak bisa: '+(c.j.error||c.status)), 4500); return; }
   const o = (langkah==='ambil' || langkah==='hapusSemua') ? LW.state.orders.find(x=>x.id===(c.j.orderId||opsi.orderId) && !x.dibatalkan) : null;
   const ops = o ? lwBatalOpsi(o) : [];
@@ -5377,6 +5416,7 @@ async function lwAjBatalBuka(kode, langkah, opsi){
   lwOpenSheet(`<div class="sheet" style="max-height:90vh;overflow-y:auto;">
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;"><span class="lw-tap lw-x" style="color:var(--warn);font-size:18px;cursor:pointer;line-height:1;" onclick="lwCloseSheet()">&times;</span><div class="hd" style="font-weight:700;font-size:15px;">${LW_AJB_JUDUL[langkah]}</div></div>
     <div class="small muted" style="margin-bottom:8px;">${LW.esc(kode)}${opsi.info?' · '+LW.esc(opsi.info):''}</div>
+    ${opsi.darurat ? `<div style="background:#FDECEC;border:1.5px solid #E7A3A3;border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:12.5px;line-height:1.5;color:#8A1C1C;"><b>AMBIL ALIH: pesanan ini sedang dipegang kurir ${LW.esc(opsi.kurirNama||'')}.</b><br>Hubungi kurir lebih dulu bila bisa. Pengambilalihan dicatat di riwayat pesanan dan kurir diberi tahu.</div>` : ''}
     <div style="background:#FFF4E5;border:1.5px solid #F5B25C;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:12.5px;line-height:1.5;color:#8A4B00;">${LW_AJB_KET[langkah]}</div>
     ${langkah==='pindah' ? `<label>Outlet tujuan baru</label>${outlets.length ? `<select id="ajbOutlet">${outlets.map(x=>`<option value="${LW.esc(x.id)}">${LW.esc(x.nama||x.id)}</option>`).join('')}</select>` : `<div class="field-err" style="display:block;">Tidak ada outlet penerima lain. Atur di Web Admin: Antar Jemput &gt; Outlet penerima paket.</div>`}` : ''}
     ${o ? `<label>Nota ${LW.notaLabel(o)} · ${LW.rp(o.total)} · ${LW.esc(lwRingkasBayarTeks(o))}</label>
@@ -5388,7 +5428,7 @@ async function lwAjBatalBuka(kode, langkah, opsi){
     <div class="field-err" id="ajbErr"></div>
     <div class="btn-row" style="margin-top:14px;">
       <button class="btn btn-outline line-muted" onclick="lwCloseSheet()">TUTUP</button>
-      <button class="btn btn-danger" id="ajbOk" style="background:var(--warn);color:#fff;border:none;" onclick="lwAjBatalKirim()">${(langkah==='hapus'||langkah==='hapusSemua')?'HAPUS':(langkah==='pindah'?'PINDAHKAN':'BATALKAN')}</button>
+      <button class="btn btn-danger" id="ajbOk" style="background:var(--warn);color:#fff;border:none;" onclick="lwAjBatalKirim()">${opsi.darurat?'AMBIL ALIH &amp; ':''}${(langkah==='hapus'||langkah==='hapusSemua')?'HAPUS':(langkah==='pindah'?'PINDAHKAN':'BATALKAN')}</button>
     </div></div>`);
 }
 async function lwAjBatalKirim(){
@@ -5409,7 +5449,7 @@ async function lwAjBatalKirim(){
     if(d.langkah==='kembalikan'){   // v1.9.27: Kurir KEMBALIKAN dengan alasan + PIN Koreksi
       const rr = await lwFetchT(`${LW_API_BASE}?action=aj_k_lepas`, { method:'POST', headers:{'Content-Type':'application/json','X-Api-Key': LW.API_KEY}, body: JSON.stringify({ kode:d.kode, kurirId:k.id||'', kurirNama:k.nama||'', alasan, oleh:(k.nama||'')+' (PIN '+(v.approver?.nama||v.entry?.kode||'')+')' }) }, 15000);
       let jj = {}; try{ jj = await rr.json(); }catch(e){} r = { ok: rr.ok && !!jj.ok, j: jj, status: rr.status };
-    } else r = await lwAjBatalApi({ kode:d.kode, langkah:d.langkah, alasan, oleh:(k.nama||'')+' (PIN '+(v.approver?.nama||v.entry?.kode||'')+')', cabangId: d.opsi.cabangCek ? cb.id : '', kurirId:k.id||'', outletId, outletNama }); }
+    } else r = await lwAjBatalApi({ kode:d.kode, langkah:d.langkah, alasan, oleh:(k.nama||'')+' (PIN '+(v.approver?.nama||v.entry?.kode||'')+')', cabangId: d.opsi.cabangCek ? cb.id : '', kurirId:k.id||'', darurat:!!d.opsi.darurat, outletId, outletNama }); }
   catch(e){ err('Tidak terhubung ke server. PIN sudah terpakai - minta PIN baru lalu coba lagi.'); ulang(); return; }
   if(!r.ok){ err((LW_AJB_ERR[r.j.error] || ('Gagal: '+(r.j.error||r.status)))+' (PIN sudah terpakai)'); ulang(); return; }
   const now = Date.now();
