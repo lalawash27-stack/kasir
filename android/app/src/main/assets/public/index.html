@@ -408,7 +408,7 @@ table.simple td.num,table.simple th.num{text-align:right;font-family:'IBM Plex M
 // dan layar masih kosong, tampilkan pesan error + tombol muat ulang
 // (bukan layar putih), supaya penyebabnya bisa difoto & dilaporkan.
 (function(){
-  window.LW_VERSI = '1.9.72'; window.LW_TGL_BUILD = '14 Des 2026';
+  window.LW_VERSI = '1.9.73'; window.LW_TGL_BUILD = '14 Des 2026';
   var errs = [];
   function tampil(){
     var app = document.getElementById('app');
@@ -4267,6 +4267,7 @@ function render(){
   else if(v==='operasional') html = viewOperasional();
   else if(v==='kasRiwayat') html = viewKasRiwayat();
   else if(v==='ajKasir') html = viewAjKasir();
+  else if(v==='ajQris') html = viewAjQris();
   else if(v==='antarCari') html = viewAntarCari();
   else if(v==='editPusat') html = viewEditPusat();
   else if(v==='editKasList') html = viewEditKasList();
@@ -4628,6 +4629,7 @@ function viewHome(){
   const menu = [
     ['selfServiceList','soap','Self Service'],
     ['ajKasir','motor','Antar Jemput'],
+    ['ajQris','card','QRIS Antar Jemput'],
     ['riwayat','clipboard','Riwayat'],
     ['operasional','card','Operasional'],
     ['editPusat','pencil','Edit Data'],
@@ -4661,7 +4663,7 @@ function viewHome(){
         const ajTutup = (id==='ajKasir' && lwAjMenuTutup());
         const locked = (id==='kodeApproval' && !bolehLihatKode) || ajTutup;
         const onclick = ajTutup ? "lwToast('Antar Jemput belum dibuka di outlet ini', 3000)" : locked ? "lwToast('Cuma karyawan yang ditunjuk admin yang bisa lihat PIN Koreksi')"
-          : (id==='logout'?'lwKonfirmasiKeluar()':(id==='-'?"lwToast('Segera hadir')":(id==='ajKasir'?'lwAjMulai()':`lwNav('${id}')`)));
+          : (id==='logout'?'lwKonfirmasiKeluar()':(id==='-'?"lwToast('Segera hadir')":(id==='ajKasir'?'lwAjMulai()':(id==='ajQris'?'lwAjQrisBuka()':`lwNav('${id}')`))));
         return `
         <div class="mi${locked?' mi-disabled':''}" onclick="${onclick}">
           <div class="ic">${icons[ic]||'•'}${id==='-'?'<span class="badge badge-tag" style="position:absolute;top:-6px;right:-6px;">Soon</span>':''}</div>
@@ -5331,6 +5333,92 @@ function lwAjPsKembali(){ const F = LW._ajPs; if(F.langkah===2){ F.langkah = 1; 
   if(F.mode==='antar'){ const dari = F.dariOrder, oid = F.orderId; LW._ajPs = lwAjPsBaru();
     if(dari){ lwToast('Order disimpan tanpa layanan antar'); LW.state.ui.stack = []; lwSelesaikanTransaksi(oid, 'sementara'); return; }
     lwBack(); return; } LW._ajPs = lwAjPsBaru(); LW.state.ui.stack.length ? lwBack() : lwNav('home', {}, false); }
+/* v1.9.73: QRIS OUTLET untuk pesanan Antar Jemput. Pelanggan kadang membayar ke QRIS OUTLET (bukan QRIS kurir). Kasir outlet mencatat lewat server (aj_o_bayar_qris):
+   order jadi lunas (kartu kurir otomatis lunas, kurir tidak perlu menagih), uang tercatat di kas QRIS outlet kasir yang login. Boleh walau pesanan masih dipegang kurir
+   (status/pemegang tidak berubah). Tunai tetap diterima kurir. Omzet tetap cabang order. */
+LW._ajQ = { list:null, jalan:false, err:'', q:'', item:null, aksi:'', kirim:false };
+function lwAjQrisBuka(){ LW._ajQ = { list:null, jalan:false, err:'', q:'', item:null, aksi:'', kirim:false }; lwNav('ajQris'); lwAjQrisMuat(); }
+async function lwAjQrisMuat(){
+  const Q = LW._ajQ; Q.jalan = true; Q.err = ''; if(LW.state.ui.view==='ajQris') render();
+  try{ const r = await lwAjApi('aj_o_belum_lunas'); if(r.ok && r.j && r.j.ok) Q.list = r.j.daftar||[]; else Q.err = (LWAJ_ERR && LWAJ_ERR[r.j.error]) || (r.j.error ? 'Gagal: '+r.j.error : 'Gagal memuat daftar'); }
+  catch(e){ Q.err = 'Tidak terhubung ke server'; }
+  Q.jalan = false; if(LW.state.ui.view==='ajQris') render();
+}
+function lwAjQrisCari(v){ LW._ajQ.q = String(v||''); const el = document.getElementById('ajQrisIsi'); if(el) el.innerHTML = lwAjQrisIsiHtml(); }
+function lwAjQrisStatusLb(x){ const m = { diklaim:'Menunggu diambil kurir', diambil:'Dibawa kurir', diserahkan:'Diserahkan ke outlet', 'di-outlet':'Di outlet', mengantar:'Sedang diantar', diantar:'Sudah diantar' }; return m[x.status] || x.status || ''; }
+function lwAjQrisIsiHtml(){
+  const Q = LW._ajQ; if(Q.jalan && !Q.list) return '<div class="empty-state">Memuat...</div>';
+  if(Q.err && !Q.list) return `<div class="field-err" style="display:block;">${LW.esc(Q.err)}</div><button class="btn btn-outline line-muted" style="width:100%;margin-top:10px;" onclick="lwAjQrisMuat()">COBA LAGI</button>`;
+  const k = Q.q.trim().toLowerCase();
+  const L = (Q.list||[]).filter(x=>!k || [x.kode,x.notaNo,x.nama,x.kurirNama].join(' ').toLowerCase().includes(k));
+  if(!L.length) return `<div class="empty-state">${k ? 'Tidak ada yang cocok.' : 'Tidak ada pesanan Antar Jemput yang belum lunas.'}</div>`;
+  return L.map(x=>`<div class="card" style="margin-bottom:10px;">
+    <div style="display:flex;justify-content:space-between;gap:8px;"><b>${LW.esc(x.notaNo ? LW.notaPendek(x.notaNo) : x.kode)}</b><span class="small muted">${LW.esc(lwAjQrisStatusLb(x))}</span></div>
+    <div class="small muted">${LW.esc(x.nama||'-')}${x.kurirNama?' · Kurir '+LW.esc(x.kurirNama):''}</div>
+    <div style="display:flex;justify-content:space-between;margin-top:8px;font-size:13px;"><span>Total ${LW.rp(x.total)}${x.dibayar?` · dibayar ${LW.rp(x.dibayar)}`:''}</span><b style="color:var(--warn);">Sisa ${LW.rp(x.sisa)}</b></div>
+    <button class="btn btn-primary" style="width:100%;margin-top:10px;" onclick="lwAjQrisSheet('${LW.esc(x.kode)}')">TERIMA QRIS OUTLET</button></div>`).join('');
+}
+function viewAjQris(){
+  const Q = LW._ajQ;
+  return `<div class="topbar"><button class="tb-btn" onclick="lwBack()">←</button><h1>QRIS Antar Jemput</h1><span class="tb-right"><span class="lw-tap" style="font-size:20px;cursor:pointer;" onclick="lwAjQrisMuat()">↻</span></span></div>
+  <div class="content">
+    <p class="small muted" style="margin-top:0;">Pelanggan membayar ke <b>QRIS outlet</b>? Catat di sini. Pesanan jadi lunas dan kurir tidak perlu menagih. Uang tercatat di kas QRIS outlet ini. Pembayaran tunai tetap diterima kurir.</p>
+    <input type="text" placeholder="Cari nota / nama / kurir" value="${LW.esc(Q.q)}" oninput="lwAjQrisCari(this.value)" style="width:100%;box-sizing:border-box;margin-bottom:10px;">
+    <div id="ajQrisIsi">${lwAjQrisIsiHtml()}</div>
+  </div>`;
+}
+function lwAjQrisDariOrder(o){
+  if(!o || !o.ajKode) return;
+  const byr = (o.bayar||[]).reduce((s,b)=>s+(Number(b.jumlah)||0),0);
+  LW._ajQ.item = { kode:o.ajKode, notaNo:o.nomor||'', nama:o.konsumenNama||'', total:Number(o.total)||0, dibayar:byr, sisa:Math.max(0,(Number(o.total)||0)-byr) };
+  lwAjQrisSheetTampil();
+}
+function lwAjQrisSheet(kode){
+  const x = ((LW._ajQ.list)||[]).find(y=>y.kode===kode); if(!x) return;
+  LW._ajQ.item = x; lwAjQrisSheetTampil();
+}
+function lwAjQrisSheetTampil(){
+  const x = LW._ajQ.item; if(!x) return;
+  if(x.sisa<=0){ lwToast('Nota sudah lunas'); return; }
+  LW._ajQ.aksi = 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2,6); LW._ajQ.kirim = false;
+  lwOpenSheet(`<div class="sheet kb">
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:10px;"><span class="lw-tap lw-x" style="color:var(--warn);font-size:18px;cursor:pointer;line-height:1;" onclick="lwCloseSheet()">&times;</span><div class="hd" style="font-weight:700;font-size:15px;">Terima QRIS Outlet</div></div>
+    <div class="small muted">${LW.esc(x.notaNo ? LW.notaPendek(x.notaNo) : x.kode)} · ${LW.esc(x.nama||'-')}</div>
+    <div style="display:flex;justify-content:space-between;margin:10px 0 4px;"><span>Total</span><b class="mono">${LW.rp(x.total)}</b></div>
+    <div style="display:flex;justify-content:space-between;margin:0 0 8px;"><span>Sisa tagihan</span><b class="mono" style="color:var(--warn);">${LW.rp(x.sisa)}</b></div>
+    <label class="small muted">Jumlah diterima di QRIS outlet</label>
+    <input id="ajQrisJml" type="number" inputmode="numeric" value="${x.sisa}" style="width:100%;box-sizing:border-box;margin-bottom:8px;">
+    <p class="small muted" style="margin:0 0 10px;">Pastikan dana sudah masuk di <b>QRIS outlet</b> (bukan QRIS kurir). Tercatat di kas QRIS ${LW.esc(curCabang()?.nama||'outlet ini')}.</p>
+    <div id="ajQrisErr" class="field-err" style="display:none;"></div>
+    <button id="ajQrisOk" class="btn btn-primary" style="width:100%;" onclick="lwAjQrisKirim()">QRIS OUTLET DITERIMA</button>
+  </div>`);
+}
+async function lwAjQrisKirim(){
+  const Q = LW._ajQ, x = Q.item; if(!x || Q.kirim) return;
+  const err = t=>{ const e = document.getElementById('ajQrisErr'); if(e){ e.textContent = t; e.style.display = 'block'; } };
+  const jml = Math.round(Number((document.getElementById('ajQrisJml')||{}).value)||0);
+  if(jml<=0){ err('Masukkan jumlah yang diterima.'); return; }
+  if(jml>x.sisa){ err('Jumlah melebihi sisa tagihan ('+LW.rp(x.sisa)+').'); return; }
+  const cb = curCabang(), kar = curKaryawan();
+  if(!cb || !kar){ err('Login kasir tidak ditemukan.'); return; }
+  if(!navigator.onLine){ err('Perlu internet untuk mencatat QRIS Antar Jemput.'); return; }
+  Q.kirim = true; const b = document.getElementById('ajQrisOk'); if(b){ b.disabled = true; b.textContent = 'Menyimpan...'; }
+  let r = null; try{ r = await lwAjApi('aj_o_bayar_qris', { body:{ kode:x.kode, jumlah:jml, kasir:kar.nama||'', outletId:cb.id, outletNama:cb.nama||'', idAksi:Q.aksi } }); }catch(e){}
+  Q.kirim = false;
+  if(r && r.j && r.j.error==='sudah-lunas'){ lwCloseSheet(); lwToast('Nota sudah lunas (sudah dicatat sebelumnya)', 3500); lwAjQrisMuat(); return; }
+  if(!r || !r.ok || !r.j || !r.j.ok){ if(b){ b.disabled = false; b.textContent = 'QRIS OUTLET DITERIMA'; } const m = !r ? 'Tidak terhubung ke server. Coba lagi.' : ((LWAJ_ERR && LWAJ_ERR[r.j.error]) || (r.j.error==='jumlah-melebihi-sisa' ? 'Jumlah melebihi sisa tagihan.' : r.j.error==='tidak-ada-tagihan' ? 'Pesanan ini belum punya nota/tagihan.' : 'Gagal menyimpan'+(r.j.error?': '+r.j.error:''))); err(m); return; }
+  // masukkan hasil ke HP ini (bayar/lunas dari server) supaya kas QRIS outlet langsung benar
+  const od = r.j.order;
+  if(od && od.id){
+    try{ lwRapikanOrder(od); }catch(e){}
+    const o = LW.state.orders.find(y=>y.id===od.id);
+    if(o){ o.bayar = od.bayar; o.lunas = !!od.lunas; o.updatedAt = od.updatedAt; } else LW.state.orders.push(od);
+    const f = LW.state.orders.find(y=>y.id===od.id); const snap = LW._lastSnapshot.orders || (LW._lastSnapshot.orders = {}); if(f) snap[od.id] = JSON.stringify(f);
+    persist('orders', K.orders);
+  }
+  lwCloseSheet(); lwToast(r.j.order && r.j.order.lunas ? 'QRIS outlet dicatat. Nota lunas.' : 'QRIS outlet dicatat. Sisa '+LW.rp(Math.max(0,x.sisa-jml)), 3500);
+  Q.item = null; await lwAjQrisMuat(); render();
+}
 function viewAjKasir(){
   const F = LW._ajPs, c = LW._ajPsCfg;
   if(!c && !F.err && !LW._ajPsCfgJalan){ LW._ajPsCfgJalan = true; lwAjPsMuatCfg().finally(()=>{ LW._ajPsCfgJalan = false; }); }
@@ -5930,7 +6018,7 @@ function produksiRow(o){
   const siapDanLunas = statusProd==='siap' && o.lunas;
   const tombolBayarAtauAmbil = (siapDanLunas && !ajK)
     ? kasirActionBtn(LWI.check,'Ambil Order', `lwKonfirmasiAmbilOrder('${o.id}')`, 'var(--ok)')
-    : ((o.lunas || ajO) ? '' : kasirActionBtn(LWI.wallet,'Pembayaran', bayarAction, 'var(--tag)'));
+    : (o.lunas ? '' : kasirActionBtn(LWI.wallet, ajO ? 'QRIS Outlet' : 'Pembayaran', bayarAction, 'var(--tag)'));
   // KOREKSI (laporan user: "pada setiap pekerjaan, ditambahkan est. 6 jam
   // lagi"): tampilkan hitung mundur Est. Selesai di kartu order Modul
   // Kasir - HANYA utk order yang masih berjalan (tab Antrian/Diproses) dan
@@ -10378,7 +10466,7 @@ function lwMulaiBayarLangsung(metode){
 function lwPilihMetodeBayar(orderId){
   const o = LW.state.orders.find(x=>x.id===orderId);
   if(o && (o.lunas || o.total - (o.bayar||[]).reduce((s,b)=>s+b.jumlah,0) <= 0)){ lwToast('Nota sudah lunas'); return; }   // v1.9.62
-  if(lwAjOutlet(o)){ lwToast('Pesanan Antar Jemput: pembayaran diterima kurir, bukan di kasir outlet', 3500); return; }
+  if(lwAjOutlet(o)){ lwAjQrisDariOrder(o); return; }   // v1.9.73: pelanggan bayar ke QRIS OUTLET -> kasir mencatat (tunai tetap ke kurir)
   const instant = o && (lwIsInstantKategori(o.kategori) || o.antarLunas);   // v1.9.41: nota antar wajib lunas di kasir
   const sub = instant
     ? (o && o.antarLunas ? 'Nota antar ke rumah wajib lunas di kasir - boleh sebagian CASH sebagian QRIS (split), tapi tidak bisa "Bayar Nanti".' : 'Self Service &amp; Satuan wajib dibayar lunas saat itu juga - boleh sebagian CASH sebagian QRIS (split), tapi tidak bisa "Bayar Nanti".')
@@ -12300,12 +12388,15 @@ async function lwRefreshKodeApproval(id){
 // walau direkap gabungan.
 function lwKasEntriesKasir(cabangId, kasirNama, dari, sampai){
   const bayarEntries = [];
-  LW.state.orders.filter(o=>(!cabangId || o.cabangId===cabangId) && lwOrderTerlihat(o)).forEach(o=>{
+  LW.state.orders.filter(o=>lwOrderTerlihat(o) && (!cabangId || o.cabangId===cabangId || (o.bayar||[]).some(b=>b && b.qrisCabangId===cabangId))).forEach(o=>{
     (o.bayar||[]).forEach(b=>{
       if((b.kasir||'')!==kasirNama) return;
+      const cbB = b.qrisCabangId || o.cabangId;   // v1.9.73: QRIS outlet dicatat di cabang outlet kasir (bukan cabang order/kurir)
+      if(cabangId && cbB!==cabangId) return;
       const tgl = lwTglLokalIso(b.waktu);
-      if(tgl>=dari && tgl<=sampai) bayarEntries.push({...b, tanggal:tgl, order:o, cabangNama:(LW.state.cabang.find(c=>c.id===o.cabangId)||{}).nama||'-'});
+      if(tgl>=dari && tgl<=sampai) bayarEntries.push({...b, tanggal:tgl, order:o, cabangNama:(LW.state.cabang.find(c=>c.id===cbB)||{}).nama||'-'});
     });
+    if(cabangId && o.cabangId!==cabangId) return;
     lwRefundEntries(o).forEach(r=>{
       if((r.kasir||'')!==kasirNama) return;
       const tgl = lwTglLokalIso(r.waktu);
